@@ -120,19 +120,6 @@ const RAM = {
   origin: { kind: 'composer' },
   presentation: { isFullscreen: false, columns: 80 },
 } as const
-const BAND = {
-  plugin: 'ram-monitor',
-  component: 'AbovePrompt',
-  props: {
-    hasSurvey: false,
-    isCollapsed: false,
-    isWorking: false,
-    maxRows: 10,
-    bodyColumns: 80,
-    scroll: { offset: 0, bodyRows: 10 },
-    view: {},
-  },
-} as const
 const CARD = {
   plugin: 'ram-monitor',
   component: 'Pane',
@@ -246,12 +233,17 @@ test('/ram opens the card as a widget and answers with one line', async ($, on) 
   })
 })
 
-test('the reading is a button above the prompt: one press opens the card, the next closes it', async ($, on) => {
+test('the reading is a button under the prompt: one press opens the card, the next closes it', async ($, on) => {
   const pc = computer(on)
   stored(on, { ram: 69, cpu: 14, peak: 70 }, null)
 
-  for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
-    const ui = await $.ui.mount({ ...BAND, surface })
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({
+      plugin: 'ram-monitor',
+      component: 'SessionMode',
+      props: { modes: [] },
+      surface,
+    })
     const before = pc.opened.length
 
     expect((await ui.find({ type: 'Button', key: 'ram' }))?.text).toBe('RAM 69% · CPU 14%')
@@ -271,20 +263,13 @@ test('with no reading there is no button', async ($, on) => {
   computer(on)
   stored(on, null, null)
 
-  const empty = await $.ui.mount({ ...BAND, surface: 'desktop' })
-  expect(await empty.find({ type: 'Button', key: 'ram' })).toBeUndefined()
-  await empty.unmount()
-})
-
-test('a survey in the band hides the button', async ($, on) => {
-  computer(on)
-  stored(on, { ram: 69, cpu: 14, peak: 70 }, null)
-
   const ui = await $.ui.mount({
-    ...BAND,
-    props: { ...BAND.props, hasSurvey: true },
+    plugin: 'ram-monitor',
+    component: 'SessionMode',
+    props: { modes: [] },
     surface: 'desktop',
   })
+
   expect(await ui.find({ type: 'Button', key: 'ram' })).toBeUndefined()
   await ui.unmount()
 })
@@ -296,13 +281,13 @@ test('the card draws the meters, Docker and the programs on every surface', asyn
   for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     const ui = await $.ui.mount({ ...CARD, surface })
     const texts = (await ui.findAll({ type: 'Text' })).map(one => one.text)
-    const isBar = (text: string) => /^\u2501+$/.test(text)
 
-    expect(texts.filter(text => !isBar(text))).toEqual([
+    expect(texts).toEqual([
       'Memory',
       'peak 70% · limit 85%',
       '69%',
       'CPU',
+      '',
       '14%',
       'Disk',
       '120 GB free of 480 GB',
@@ -314,15 +299,6 @@ test('the card draws the meters, Docker and the programs on every surface', asyn
       '2100 MB',
       'node',
       '900 MB',
-    ])
-    // Each bar is its filled part then the rest: 40 cells for a meter, and
-    // 10 for a program (40 less the name, the MB and two gaps).
-    expect(texts.filter(isBar).map(text => text.length)).toEqual([
-      28, 12, // memory 69%
-      6, 34, // CPU 14%
-      30, 10, // disk 75%
-      1, 9, // chrome, 13% of memory
-      1, 9, // node, 6%
     ])
     expect((await ui.find({ type: 'Button', key: 'refresh' }))?.text).toBe('Refresh')
     await ui.unmount()

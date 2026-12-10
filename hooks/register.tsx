@@ -42,7 +42,6 @@ const WORKER_LIMIT =
   /--maxWorkers|--max-workers|\s-w[= ]?\d|--runInBand|\s-i(\s|$)|--no-file-parallelism|--fileParallelism|--poolOptions/
 
 const PANE = 'ram-monitor'
-const LINE = '\u2501'
 const reading = atom({ plugin: 'ram-monitor', key: 'reading' } as const, null)
 const details = atom({ plugin: 'ram-monitor', key: 'details' } as const, null)
 
@@ -267,13 +266,12 @@ export const register: Register = (on, options) => {
     return { text: readingLine(last) }
   })
 
-  // The reading, as a button in the band above the prompt: a press opens the
-  // card, a second press closes it. The row under the prompt has room for one
-  // mod's button only, so a second one there is cut to an ellipsis.
-  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+  // The reading, as a button in the row under the prompt: a press opens the
+  // card, a second press closes it.
+  on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
     const now = await read($, reading)
 
-    if (now === null || e.props.hasSurvey) {
+    if (now === null) {
       return next(e)
     }
 
@@ -286,6 +284,7 @@ export const register: Register = (on, options) => {
           label={`RAM ${now.ram ?? '?'}% · CPU ${now.cpu}%`}
           onPress={() => toggleCard($)}
         />
+        {await next(e)}
       </Box>
     )
   })
@@ -295,30 +294,12 @@ export const register: Register = (on, options) => {
     const now = await read($, reading)
     const found = await read($, details)
 
-    // A thin bar: one line of box-drawing characters, `cells` wide, the part
-    // up to `value` in the level's colour and the rest dim. A Box with a
-    // background is a whole text row tall, and rows of them merge into a block.
-    const bar = (value: number, redAt: number, cells: number) => {
-      const filled = Math.min(cells, Math.round((value / 100) * cells))
-
-      return (
-        <Box flexDirection="row" overflow="hidden">
-          {filled > 0 && (
-            <Text mono color={level(value, redAt)}>
-              {LINE.repeat(filled)}
-            </Text>
-          )}
-          {filled < cells && (
-            <Text mono color="inactive" dimColor>
-              {LINE.repeat(cells - filled)}
-            </Text>
-          )}
-        </Box>
-      )
-    }
-    const columns = Math.max(16, e.props.bodyColumns)
-    // A program's row: 20 cells of name, the bar, 8 cells of MB, two gaps.
-    const programCells = Math.max(6, columns - 30)
+    const bar = (value: number, redAt: number) => (
+      <Box flexDirection="row" height={1}>
+        <Box flexGrow={value} height={1} backgroundColor={level(value, redAt)} />
+        <Box flexGrow={100 - value} height={1} backgroundColor="subtle" />
+      </Box>
+    )
 
     // A label, a note and the percent on one row, the bar under them.
     const meter = (
@@ -331,11 +312,9 @@ export const register: Register = (on, options) => {
         <Box flexDirection="row" justifyContent="space-between">
           <Text weight="semibold">{label}</Text>
           <Box flexDirection="row" gap={1}>
-            {note !== '' && (
-              <Text dimColor size="caption">
-                {note}
-              </Text>
-            )}
+            <Text dimColor size="caption">
+              {note}
+            </Text>
             <Text
               weight="bold"
               tabular
@@ -345,7 +324,7 @@ export const register: Register = (on, options) => {
             </Text>
           </Box>
         </Box>
-        {bar(value ?? 0, redAt, columns)}
+        {bar(value ?? 0, redAt)}
       </Box>
     )
 
@@ -397,11 +376,9 @@ export const register: Register = (on, options) => {
                       ).slice(0, 20)}
                     </Text>
                   </Box>
-                  {bar(
-                    percent(program.mb, found.totalMb),
-                    limit,
-                    programCells,
-                  )}
+                  <Box flexDirection="column" flexGrow={1} minWidth={4}>
+                    {bar(percent(program.mb, found.totalMb), limit)}
+                  </Box>
                   <Box width={8} justifyContent="flex-end">
                     <Text dimColor tabular>
                       {program.mb} MB
