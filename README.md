@@ -4,13 +4,11 @@ A Claude Code mod that shows memory and CPU use under the prompt, warns when mem
 
 ## What it does
 
-- **Readout.** A button in the band just above the prompt, refreshed every 5 seconds:
+- **Readout.** A line under the prompt, refreshed every 5 seconds:
 
   ```
   RAM 53% · CPU 12%
   ```
-
-  Click it to open the card. Click it again to close the card.
 
 - **Warning.** A message when memory reaches the limit (85% unless you change it). It shows once, and again only after memory has dropped 5 points below the limit.
 - **Test guard.** Before Claude runs a test command in Bash or PowerShell, the mod refuses the run when:
@@ -18,7 +16,7 @@ A Claude Code mod that shows memory and CPU use under the prompt, warns when mem
   - Memory is at or over the limit.
   - Another Jest, Vitest, Mocha or Playwright run is already going on the computer, from any session or terminal.
 - **Leftover notice.** After a turn in which Claude ran a test command, a message says so if a test runner is still running.
-- **Card.** A small floating card in the desktop app, and a panel beside the conversation elsewhere. It shows:
+- **Card.** `/ram` opens it: a small floating card where the app has them, and a panel beside the conversation elsewhere. It shows:
   - Memory and CPU, each as a thin bar with its percent. The memory row also shows the session peak and your limit.
   - The system drive as a bar, with the GB free.
   - Whether Docker is running.
@@ -69,7 +67,7 @@ To try it for one session without installing it, run `claude --plugin-dir path/t
 - A program's memory is the sum over its processes, which counts shared memory more than once. It ranks programs well; the numbers run high.
 - Docker counts as running when Docker Desktop's or `dockerd`'s process is found. The disk line is for the system drive only.
 - The leftover notice and each opening or refresh of the card start PowerShell once, which takes about a second.
-- The button is in the band above the prompt, not in the row under it: that row has room for one mod's button, and a second one is cut to an ellipsis.
+- The readout is plain text and cannot be clicked. The card opens with `/ram`.
 - The bars are lines of characters sized to the card's width as the app reports it, so on some surfaces a bar can end a little short of the edge.
 - As a small floating card, presses may not reach the card, so it has no Refresh button there. Close and open it, or expand it, to read the details again.
 - A mod is not sandboxed: it runs with your own access. This one starts `typeperf` and PowerShell to read memory, CPU and the list of processes, and makes no network request.

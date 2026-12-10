@@ -1,6 +1,6 @@
 {
   "name": "ram-monitor",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Shows memory and CPU use under the prompt, warns when memory is high, and stops a test run that would overload the computer.",
   "author": { "name": "Mohammad Adnan" },
   "types": "./types/index.d.ts",
