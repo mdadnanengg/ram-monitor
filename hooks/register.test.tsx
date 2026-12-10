@@ -27,9 +27,8 @@ const computer = (on: On, { freeMb = 12000, running = 0 } = {}) => {
   const pc = {
     toasts: [] as string[],
     running,
+    status: [] as (string | undefined)[],
     opened: [] as { id: string; placement?: string }[],
-    closed: 0,
-    isCardShown: false,
   }
 
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -38,29 +37,14 @@ const computer = (on: On, { freeMb = 12000, running = 0 } = {}) => {
   on('command.register', () => ({ value: { command: 'ram' } }))
   on('ui.open', (_, e) => {
     pc.opened.push(e)
-    pc.isCardShown = true
 
     return { value: { isPlaced: true } }
   })
-  on('ui.close', () => {
-    pc.closed += 1
-    pc.isCardShown = false
+  on('ui.status', (_, e) => {
+    pc.status.push(e.text)
 
     return { value: undefined }
   })
-  on('ui.panes', () => ({
-    value: pc.isCardShown
-      ? [
-          {
-            id: 'ram-monitor',
-            title: 'RAM monitor',
-            isShown: true,
-            isFocused: false,
-            isPlaced: true,
-          },
-        ]
-      : [],
-  }))
   on('ui.toast', (_, e) => {
     pc.toasts.push(e.text)
 
@@ -120,19 +104,6 @@ const RAM = {
   origin: { kind: 'composer' },
   presentation: { isFullscreen: false, columns: 80 },
 } as const
-const BAND = {
-  plugin: 'ram-monitor',
-  component: 'AbovePrompt',
-  props: {
-    hasSurvey: false,
-    isCollapsed: false,
-    isWorking: false,
-    maxRows: 10,
-    bodyColumns: 80,
-    scroll: { offset: 0, bodyRows: 10 },
-    view: {},
-  },
-} as const
 const CARD = {
   plugin: 'ram-monitor',
   component: 'Pane',
@@ -179,12 +150,13 @@ test('a test run is refused while another one is going', async ($, on) => {
   expect(other.deny).toBeUndefined()
 })
 
-test('high memory warns and refuses a test run', async ($, on) => {
+test('the reading is shown, and high memory warns and refuses a test run', async ($, on) => {
   const pc = computer(on, { freeMb: 960 })
 
   await $.session.start(START)
   await until(() => pc.toasts.length >= 1)
 
+  expect(pc.status).toEqual(['RAM 94% · CPU 17%'])
   expect(pc.toasts[0]).toMatch(/Memory is at 94% \(limit 85%\)/)
 
   const refused = await $.tool.call({ tool: 'Bash', command: 'npm test' })
@@ -244,49 +216,6 @@ test('/ram opens the card as a widget and answers with one line', async ($, on) 
     title: 'RAM monitor',
     placement: 'widget',
   })
-})
-
-test('the reading is a button above the prompt: one press opens the card, the next closes it', async ($, on) => {
-  const pc = computer(on)
-  stored(on, { ram: 69, cpu: 14, peak: 70 }, null)
-
-  for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
-    const ui = await $.ui.mount({ ...BAND, surface })
-    const before = pc.opened.length
-
-    expect((await ui.find({ type: 'Button', key: 'ram' }))?.text).toBe('RAM 69% · CPU 14%')
-
-    await ui.press({ key: 'ram' })
-    expect(pc.opened.length).toBe(before + 1)
-    expect(pc.opened[before]?.placement).toBe('widget')
-
-    const closed = pc.closed
-    await ui.press({ key: 'ram' })
-    expect(pc.closed).toBe(closed + 1)
-    await ui.unmount()
-  }
-})
-
-test('with no reading there is no button', async ($, on) => {
-  computer(on)
-  stored(on, null, null)
-
-  const empty = await $.ui.mount({ ...BAND, surface: 'desktop' })
-  expect(await empty.find({ type: 'Button', key: 'ram' })).toBeUndefined()
-  await empty.unmount()
-})
-
-test('a survey in the band hides the button', async ($, on) => {
-  computer(on)
-  stored(on, { ram: 69, cpu: 14, peak: 70 }, null)
-
-  const ui = await $.ui.mount({
-    ...BAND,
-    props: { ...BAND.props, hasSurvey: true },
-    surface: 'desktop',
-  })
-  expect(await ui.find({ type: 'Button', key: 'ram' })).toBeUndefined()
-  await ui.unmount()
 })
 
 test('the card draws the meters, Docker and the programs on every surface', async ($, on) => {

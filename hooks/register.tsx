@@ -106,16 +106,6 @@ const openCard = async ($: EngineInterface) => {
   await opened
 }
 
-const toggleCard = async ($: EngineInterface) => {
-  const panes = await $.ui.panes()
-
-  if (panes.some(pane => pane.id === PANE && pane.isShown)) {
-    return $.ui.close({ id: PANE })
-  }
-
-  await openCard($)
-}
-
 const readingLine = (now: Reading | null) =>
   now === null
     ? 'No reading yet.'
@@ -182,7 +172,8 @@ export const register: Register = (on, options) => {
               ram === null ? (last?.peak ?? null) : Math.max(last?.peak ?? 0, ram)
             const now: Reading = { ram, cpu, peak }
             last = now
-            // The button under the prompt and the card both draw from this.
+            $.ui.status(`RAM ${ram ?? '?'}% · CPU ${cpu}%`)
+            // The card draws from this.
             void update($, reading, () => now)
 
             if (ram !== null && ram >= limit && !isWarned) {
@@ -201,6 +192,7 @@ export const register: Register = (on, options) => {
       }
 
       last = null
+      $.ui.status(undefined)
       void update($, reading, () => null)
     })()
 
@@ -265,29 +257,6 @@ export const register: Register = (on, options) => {
     await openCard($)
 
     return { text: readingLine(last) }
-  })
-
-  // The reading, as a button in the band above the prompt: a press opens the
-  // card, a second press closes it. The row under the prompt has room for one
-  // mod's button only, so a second one there is cut to an ellipsis.
-  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    const now = await read($, reading)
-
-    if (now === null || e.props.hasSurvey) {
-      return next(e)
-    }
-
-    const { Box, Button } = $.ui.resolve(e)
-
-    return (
-      <Box>
-        <Button
-          key="ram"
-          label={`RAM ${now.ram ?? '?'}% · CPU ${now.cpu}%`}
-          onPress={() => toggleCard($)}
-        />
-      </Box>
-    )
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
