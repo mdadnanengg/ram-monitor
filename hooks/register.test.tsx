@@ -1,6 +1,8 @@
 import { expect, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
+import type { Details, Reading } from '../types'
+
 const RAN = {
   exitCode: 0,
   stderr: '',
@@ -8,33 +10,59 @@ const RAN = {
   isStderrTruncated: false,
 }
 
-const DETAILS = {
+const DETAILS: Details = {
   top: [
     { name: 'chrome', mb: 2100, count: 24 },
     { name: 'node', mb: 900, count: 1 },
   ],
   isDockerRunning: true,
   diskFreeGb: 120,
-  diskTotalGb: 475,
+  diskTotalGb: 480,
+  totalMb: 16000,
 }
 
 // Stands for the computer: 16000 MB in all, `freeMb` of it free, and
 // `running` test runs already going (a test may change it later).
 const computer = (on: On, { freeMb = 12000, running = 0 } = {}) => {
-  const pc = { shown: [] as (string | undefined)[], running }
+  const pc = {
+    toasts: [] as string[],
+    running,
+    opened: [] as { id: string; placement?: string }[],
+    closed: 0,
+    isCardShown: false,
+  }
 
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('tool.call', () => ({ result: {} }))
   on('turn.complete', (_, e) => ({ text: e.answer }))
   on('command.register', () => ({ value: { command: 'ram' } }))
-  on('ui.open', () => ({ value: { isPlaced: true } }))
-  on('ui.status', (_, e) => {
-    pc.shown.push(e.text)
+  on('ui.open', (_, e) => {
+    pc.opened.push(e)
+    pc.isCardShown = true
+
+    return { value: { isPlaced: true } }
+  })
+  on('ui.close', () => {
+    pc.closed += 1
+    pc.isCardShown = false
 
     return { value: undefined }
   })
+  on('ui.panes', () => ({
+    value: pc.isCardShown
+      ? [
+          {
+            id: 'ram-monitor',
+            title: 'RAM monitor',
+            isShown: true,
+            isFocused: false,
+            isPlaced: true,
+          },
+        ]
+      : [],
+  }))
   on('ui.toast', (_, e) => {
-    pc.shown.push(e.text)
+    pc.toasts.push(e.text)
 
     return { value: undefined }
   })
@@ -75,7 +103,36 @@ const computer = (on: On, { freeMb = 12000, running = 0 } = {}) => {
   return pc
 }
 
+// What the mod stored, for a drawing test with no session: the stand-in for
+// typeperf never ends, and a mounted drawing waits on such work.
+const stored = (on: On, reading: Reading | null, details: Details | null) => {
+  on('state.get', (_, e) => ({
+    value: { value: e.key === 'reading' ? reading : details, version: 1 },
+  }))
+  // A write is taken and dropped: the drawing keeps what was stored.
+  on('state.set', () => ({ value: { isSet: true, version: 1 } }))
+}
+
 const START = { cwd: '/', surface: 'terminal', isInteractive: true } as const
+const RAM = {
+  command: 'ram',
+  args: '',
+  origin: { kind: 'composer' },
+  presentation: { isFullscreen: false, columns: 80 },
+} as const
+const CARD = {
+  plugin: 'ram-monitor',
+  component: 'Pane',
+  requestId: 'ram-monitor',
+  props: {
+    title: 'RAM monitor',
+    isFocused: false,
+    bodyColumns: 40,
+    placement: 'dock',
+    scroll: { offset: 0, bodyRows: 20 },
+    view: {},
+  },
+} as const
 
 // Work the mod leaves running unawaited: wait until it has shown something.
 const until = async (isThere: () => boolean) => {
@@ -109,14 +166,13 @@ test('a test run is refused while another one is going', async ($, on) => {
   expect(other.deny).toBeUndefined()
 })
 
-test('the reading is shown, and high memory warns and refuses a test run', async ($, on) => {
+test('high memory warns and refuses a test run', async ($, on) => {
   const pc = computer(on, { freeMb: 960 })
 
   await $.session.start(START)
-  await until(() => pc.shown.length >= 2)
+  await until(() => pc.toasts.length >= 1)
 
-  expect(pc.shown).toContain('RAM 94% · CPU 17%')
-  expect(pc.shown.some(text => /Memory is at 94%/.test(text ?? ''))).toBe(true)
+  expect(pc.toasts[0]).toMatch(/Memory is at 94% \(limit 85%\)/)
 
   const refused = await $.tool.call({ tool: 'Bash', command: 'npm test' })
   expect(refused.deny).toMatch(/memory is at 94%/)
@@ -142,65 +198,125 @@ test('a test runner still alive after the turn is reported, once', async ($, on)
   // A turn that ran no test says nothing, whatever is running.
   pc.running = 1
   await $.turn.complete(END)
-  await until(() => pc.shown.length > 0)
-  expect(pc.shown).toEqual([])
+  await until(() => pc.toasts.length > 0)
+  expect(pc.toasts).toEqual([])
 
   pc.running = 0
   await $.tool.call({ tool: 'Bash', command: 'npm test' })
   pc.running = 1
   await $.turn.complete(END)
-  await until(() => pc.shown.length > 0)
-  expect(pc.shown).toEqual(['1 test process is still running after this turn.'])
+  await until(() => pc.toasts.length > 0)
+  expect(pc.toasts).toEqual(['1 test process is still running after this turn.'])
 
   await $.turn.complete(END)
-  await until(() => pc.shown.length > 1)
-  expect(pc.shown.length).toBe(1)
+  await until(() => pc.toasts.length > 1)
+  expect(pc.toasts.length).toBe(1)
 })
 
-const RAM = {
-  command: 'ram',
-  args: '',
-  origin: { kind: 'composer' },
-  presentation: { isFullscreen: false, columns: 80 },
-} as const
-
-test('/ram answers with the reading, the session peak and the heaviest programs', async ($, on) => {
+test('/ram opens the card as a widget and answers with one line', async ($, on) => {
   const pc = computer(on, { freeMb: 8000 })
 
   await $.session.start(START)
-  await until(() => pc.shown.length >= 1)
 
-  const ran = await $.command.run(RAM)
-  expect(ran.text).toMatch(/RAM 50% \(session peak 50%\) · CPU 17%/)
-  expect(ran.text).toMatch(/Disk 120 GB free of 475 GB · Docker running/)
-  expect(ran.text).toMatch(/chrome {2}2100 MB \(24 processes\)/)
+  // The first reading arrives a moment after the session starts.
+  let ran = await $.command.run(RAM)
+
+  for (let i = 0; i < 100 && !/RAM 50%/.test(ran.text ?? ''); i++) {
+    ran = await $.command.run(RAM)
+  }
+
+  expect(ran.text).toBe('RAM 50% (session peak 50%) · CPU 17%')
+  expect(pc.opened[0]).toEqual({
+    id: 'ram-monitor',
+    title: 'RAM monitor',
+    placement: 'widget',
+  })
 })
 
-// No session here: the stand-in for typeperf never ends, and a mounted
-// drawing waits for such work before it unmounts.
-test('the panel draws what /ram loaded, on every surface', async ($, on) => {
-  computer(on)
-  await $.command.run(RAM)
+test('the reading is a button under the prompt: one press opens the card, the next closes it', async ($, on) => {
+  const pc = computer(on)
+  stored(on, { ram: 69, cpu: 14, peak: 70 }, null)
 
-  for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
+  for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({
       plugin: 'ram-monitor',
-      component: 'Pane',
-      requestId: 'ram-monitor',
-      props: {
-        title: 'RAM monitor',
-        isFocused: false,
-        bodyColumns: 40,
-        placement: 'dock',
-        scroll: { offset: 0, bodyRows: 20 },
-        view: {},
-      },
+      component: 'SessionMode',
+      props: { modes: [] },
       surface,
     })
+    const before = pc.opened.length
 
-    expect((await ui.find({ type: 'Text', text: /reading/ }))?.text).toBe('No reading yet.')
-    expect((await ui.find({ type: 'Text', text: /node/ }))?.text).toBe('  node  900 MB')
+    expect((await ui.find({ type: 'Button', key: 'ram' }))?.text).toBe('RAM 69% · CPU 14%')
+
+    await ui.press({ key: 'ram' })
+    expect(pc.opened.length).toBe(before + 1)
+    expect(pc.opened[before]?.placement).toBe('widget')
+
+    const closed = pc.closed
+    await ui.press({ key: 'ram' })
+    expect(pc.closed).toBe(closed + 1)
+    await ui.unmount()
+  }
+})
+
+test('with no reading there is no button', async ($, on) => {
+  computer(on)
+  stored(on, null, null)
+
+  const ui = await $.ui.mount({
+    plugin: 'ram-monitor',
+    component: 'SessionMode',
+    props: { modes: [] },
+    surface: 'desktop',
+  })
+
+  expect(await ui.find({ type: 'Button', key: 'ram' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('the card draws the meters, Docker and the programs on every surface', async ($, on) => {
+  computer(on)
+  stored(on, { ram: 69, cpu: 14, peak: 70 }, DETAILS)
+
+  for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
+    const ui = await $.ui.mount({ ...CARD, surface })
+    const texts = (await ui.findAll({ type: 'Text' })).map(one => one.text)
+
+    expect(texts).toEqual([
+      'Memory',
+      'peak 70% · limit 85%',
+      '69%',
+      'CPU',
+      '',
+      '14%',
+      'Disk',
+      '120 GB free of 480 GB',
+      '75%',
+      'Docker',
+      'Running',
+      'Heaviest programs',
+      'chrome (24)',
+      '2100 MB',
+      'node',
+      '900 MB',
+    ])
     expect((await ui.find({ type: 'Button', key: 'refresh' }))?.text).toBe('Refresh')
     await ui.unmount()
   }
+})
+
+test('before anything is read the card says so, and as a widget it has no button', async ($, on) => {
+  computer(on)
+  stored(on, null, null)
+
+  const ui = await $.ui.mount({
+    ...CARD,
+    props: { ...CARD.props, placement: 'widget' },
+    surface: 'desktop',
+  })
+  const texts = (await ui.findAll({ type: 'Text' })).map(one => one.text)
+
+  expect(texts).toEqual(['No reading yet.', 'Reading disk and programs…'])
+  expect(await ui.find({ type: 'Button', key: 'refresh' })).toBeUndefined()
+  await ui.unmount()
 })

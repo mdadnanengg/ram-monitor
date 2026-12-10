@@ -24,7 +24,7 @@ const DETAILS = [
   '$p = Get-Process',
   "$d = Get-PSDrive $env:SystemDrive.TrimEnd(':')",
   '$top = $p | Group-Object Name | ForEach-Object { [pscustomobject]@{ name = $_.Name; mb = [math]::Round(($_.Group | Measure-Object WorkingSet64 -Sum).Sum / 1MB); count = $_.Count } } | Sort-Object mb -Descending | Select-Object -First 5',
-  "[pscustomobject]@{ top = @($top); isDockerRunning = [bool]($p | Where-Object { $_.Name -match '^(com\\.docker\\.backend|dockerd|Docker Desktop)$' }); diskFreeGb = [math]::Round($d.Free / 1GB); diskTotalGb = [math]::Round(($d.Free + $d.Used) / 1GB) } | ConvertTo-Json -Depth 3 -Compress",
+  "[pscustomobject]@{ top = @($top); isDockerRunning = [bool]($p | Where-Object { $_.Name -match '^(com\\.docker\\.backend|dockerd|Docker Desktop)$' }); diskFreeGb = [math]::Round($d.Free / 1GB); diskTotalGb = [math]::Round(($d.Free + $d.Used) / 1GB); totalMb = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1MB) } | ConvertTo-Json -Depth 3 -Compress",
 ].join('; ')
 
 // A runner counts only where it is the command: at the start, after ; & | (
@@ -59,7 +59,7 @@ const countRunningTests = ($: EngineInterface) =>
     .then(ran => Number.parseInt(ran.stdout, 10) || 0)
     .catch(() => 0)
 
-// What the PowerShell script printed, held to the shape the panel draws.
+// What the PowerShell script printed, held to the shape the card draws.
 const toDetails = (text: string): Details | null => {
   try {
     const found = JSON.parse(text) as Partial<Details> | null
@@ -77,6 +77,7 @@ const toDetails = (text: string): Details | null => {
       isDockerRunning: found.isDockerRunning === true,
       diskFreeGb: Number(found.diskFreeGb) || 0,
       diskTotalGb: Number(found.diskTotalGb) || 0,
+      totalMb: Number(found.totalMb) || 0,
     }
   } catch {
     return null
@@ -89,8 +90,29 @@ const loadDetails = async ($: EngineInterface) => {
     .then(ran => toDetails(ran.stdout))
     .catch(() => null)
   await update($, details, () => found)
+}
 
-  return found
+// The card opens at once, as a small floating widget where the surface has
+// them (the desktop app) and as an ordinary pane elsewhere; the details fill
+// in when they have been read.
+const openCard = async ($: EngineInterface) => {
+  const opened = $.ui.open({
+    id: PANE,
+    title: 'RAM monitor',
+    placement: 'widget',
+  })
+  await loadDetails($)
+  await opened
+}
+
+const toggleCard = async ($: EngineInterface) => {
+  const panes = await $.ui.panes()
+
+  if (panes.some(pane => pane.id === PANE && pane.isShown)) {
+    return $.ui.close({ id: PANE })
+  }
+
+  await openCard($)
 }
 
 const readingLine = (now: Reading | null) =>
@@ -98,17 +120,12 @@ const readingLine = (now: Reading | null) =>
     ? 'No reading yet.'
     : `RAM ${now.ram ?? '?'}% (session peak ${now.peak ?? '?'}%) · CPU ${now.cpu}%`
 
-const detailLines = (found: Details | null) =>
-  found === null
-    ? ['The list of programs could not be read.']
-    : [
-        `Disk ${found.diskFreeGb} GB free of ${found.diskTotalGb} GB · Docker ${found.isDockerRunning ? 'running' : 'not running'}`,
-        'Heaviest programs:',
-        ...found.top.map(
-          program =>
-            `  ${program.name}  ${program.mb} MB${program.count > 1 ? ` (${program.count} processes)` : ''}`,
-        ),
-      ]
+// Green when low, amber from 70, red from `redAt`.
+const level = (value: number, redAt: number) =>
+  value >= redAt ? 'error' : value >= 70 ? 'warning' : 'success'
+
+const percent = (part: number, whole: number) =>
+  whole > 0 ? Math.min(100, Math.max(0, Math.round((part / whole) * 100))) : 0
 
 export const register: Register = (on, options) => {
   const limit = typeof options.ramLimit === 'number' ? options.ramLimit : 85
@@ -123,7 +140,7 @@ export const register: Register = (on, options) => {
     await $.command.register({
       name: 'ram',
       description:
-        'Show memory, CPU, the session peak, disk, Docker and the heaviest programs',
+        'Open the RAM card: memory, CPU, disk, Docker and the heaviest programs',
     })
     const started = await next(e)
 
@@ -164,7 +181,7 @@ export const register: Register = (on, options) => {
               ram === null ? (last?.peak ?? null) : Math.max(last?.peak ?? 0, ram)
             const now: Reading = { ram, cpu, peak }
             last = now
-            $.ui.status(`RAM ${ram ?? '?'}% · CPU ${cpu}%`)
+            // The button under the prompt and the card both draw from this.
             void update($, reading, () => now)
 
             if (ram !== null && ram >= limit && !isWarned) {
@@ -183,7 +200,6 @@ export const register: Register = (on, options) => {
       }
 
       last = null
-      $.ui.status(undefined)
       void update($, reading, () => null)
     })()
 
@@ -245,10 +261,32 @@ export const register: Register = (on, options) => {
   })
 
   on('command.run', { command: 'ram' }, async $ => {
-    const found = await loadDetails($)
-    void $.ui.open({ id: PANE, title: 'RAM monitor' })
+    await openCard($)
 
-    return { text: [readingLine(last), ...detailLines(found)].join('\n') }
+    return { text: readingLine(last) }
+  })
+
+  // The reading, as a button in the row under the prompt: a press opens the
+  // card, a second press closes it.
+  on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
+    const now = await read($, reading)
+
+    if (now === null) {
+      return next(e)
+    }
+
+    const { Box, Button } = $.ui.resolve(e)
+
+    return (
+      <Box>
+        <Button
+          key="ram"
+          label={`RAM ${now.ram ?? '?'}% · CPU ${now.cpu}%`}
+          onPress={() => toggleCard($)}
+        />
+        {await next(e)}
+      </Box>
+    )
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
@@ -256,13 +294,111 @@ export const register: Register = (on, options) => {
     const now = await read($, reading)
     const found = await read($, details)
 
-    return (
+    const bar = (value: number, redAt: number) => (
+      <Box flexDirection="row" height={1}>
+        <Box flexGrow={value} height={1} backgroundColor={level(value, redAt)} />
+        <Box flexGrow={100 - value} height={1} backgroundColor="subtle" />
+      </Box>
+    )
+
+    // A label, a note and the percent on one row, the bar under them.
+    const meter = (
+      label: string,
+      value: number | null,
+      redAt: number,
+      note: string,
+    ) => (
       <Box flexDirection="column">
-        <Text bold>{readingLine(now)}</Text>
-        {detailLines(found).map(line => (
-          <Text>{line}</Text>
-        ))}
-        <Button key="refresh" label="Refresh" onPress={() => loadDetails($)} />
+        <Box flexDirection="row" justifyContent="space-between">
+          <Text weight="semibold">{label}</Text>
+          <Box flexDirection="row" gap={1}>
+            <Text dimColor size="caption">
+              {note}
+            </Text>
+            <Text
+              weight="bold"
+              tabular
+              color={value === null ? 'inactive' : level(value, redAt)}
+            >
+              {value === null ? '?' : `${value}%`}
+            </Text>
+          </Box>
+        </Box>
+        {bar(value ?? 0, redAt)}
+      </Box>
+    )
+
+    return (
+      <Box flexDirection="column" gap={1}>
+        {now === null ? (
+          <Text dimColor>No reading yet.</Text>
+        ) : (
+          <Box flexDirection="column" gap={1}>
+            {meter(
+              'Memory',
+              now.ram,
+              limit,
+              `peak ${now.peak ?? '?'}% · limit ${limit}%`,
+            )}
+            {meter('CPU', now.cpu, 90, '')}
+          </Box>
+        )}
+        {found === null ? (
+          <Text dimColor>Reading disk and programs…</Text>
+        ) : (
+          <Box flexDirection="column" gap={1}>
+            {meter(
+              'Disk',
+              percent(found.diskTotalGb - found.diskFreeGb, found.diskTotalGb),
+              90,
+              `${found.diskFreeGb} GB free of ${found.diskTotalGb} GB`,
+            )}
+            <Box flexDirection="row" justifyContent="space-between">
+              <Text weight="semibold">Docker</Text>
+              <Text
+                color={found.isDockerRunning ? 'success' : 'inactive'}
+                dimColor={!found.isDockerRunning}
+              >
+                {found.isDockerRunning ? 'Running' : 'Not running'}
+              </Text>
+            </Box>
+            <Box flexDirection="column">
+              <Text dimColor size="caption">
+                Heaviest programs
+              </Text>
+              {found.top.map(program => (
+                <Box flexDirection="row" gap={1}>
+                  <Box width={20}>
+                    <Text>
+                      {(program.count > 1
+                        ? `${program.name} (${program.count})`
+                        : program.name
+                      ).slice(0, 20)}
+                    </Text>
+                  </Box>
+                  <Box flexDirection="column" flexGrow={1} minWidth={4}>
+                    {bar(percent(program.mb, found.totalMb), limit)}
+                  </Box>
+                  <Box width={8} justifyContent="flex-end">
+                    <Text dimColor tabular>
+                      {program.mb} MB
+                    </Text>
+                  </Box>
+                </Box>
+              ))}
+            </Box>
+          </Box>
+        )}
+        {/* As a widget the card is a glance: presses may not reach it. */}
+        {e.props.placement !== 'widget' && (
+          <Box flexDirection="row" justifyContent="flex-end">
+            <Button
+              key="refresh"
+              label="Refresh"
+              onPress={() => loadDetails($)}
+            />
+          </Box>
+        )}
       </Box>
     )
   })

@@ -11,6 +11,7 @@ export type Details = {
   isDockerRunning: boolean
   diskFreeGb: number
   diskTotalGb: number
+  totalMb: number
 }
 
 declare module 'claude-code' {

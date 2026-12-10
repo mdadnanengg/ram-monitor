@@ -4,11 +4,13 @@ A Claude Code mod that shows memory and CPU use under the prompt, warns when mem
 
 ## What it does
 
-- **Readout.** A line under the prompt, refreshed every 5 seconds:
+- **Readout.** A button in the row under the prompt, refreshed every 5 seconds:
 
   ```
   RAM 53% · CPU 12%
   ```
+
+  Click it to open the card. Click it again to close the card.
 
 - **Warning.** A message when memory reaches the limit (85% unless you change it). It shows once, and again only after memory has dropped 5 points below the limit.
 - **Test guard.** Before Claude runs a test command in Bash or PowerShell, the mod refuses the run when:
@@ -16,17 +18,18 @@ A Claude Code mod that shows memory and CPU use under the prompt, warns when mem
   - Memory is at or over the limit.
   - Another Jest, Vitest, Mocha or Playwright run is already going on the computer, from any session or terminal.
 - **Leftover notice.** After a turn in which Claude ran a test command, a message says so if a test runner is still running.
-- **`/ram` command.** It answers with the current reading, the highest memory use of the session, free disk space, whether Docker is running, and the five programs using the most memory:
+- **Card.** A small floating card in the desktop app, and a panel beside the conversation elsewhere. It shows:
+  - Memory and CPU, each as a bar with its percent. The memory row also shows the session peak and your limit.
+  - The system drive as a bar, with the GB free.
+  - Whether Docker is running.
+  - The five programs using the most memory, each with its process count, a bar for its share of memory, and its MB.
+
+  A bar is green when low, amber from 70% and red at the limit (your memory limit for memory and programs, 90% for CPU and disk). Memory and CPU follow the readout. Disk, Docker and the programs are read when the card opens. Expanded or as a panel, the card has a **Refresh** button that reads them again.
+- **`/ram` command.** It opens the card and answers with one line: the reading and the highest memory use of the session.
 
   ```
   RAM 53% (session peak 71%) · CPU 12%
-  Disk 255 GB free of 476 GB · Docker not running
-  Heaviest programs:
-    chrome  3677 MB (25 processes)
-    node  900 MB
   ```
-
-- **Panel.** `/ram` also opens a panel beside the conversation with the same lines. The first line follows the readout; **Refresh** reads the disk, Docker and the programs again.
 
 ## Install
 
@@ -65,7 +68,9 @@ To try it for one session without installing it, run `claude --plugin-dir path/t
 - The session peak starts over when the mod is updated or reloaded.
 - A program's memory is the sum over its processes, which counts shared memory more than once. It ranks programs well; the numbers run high.
 - Docker counts as running when Docker Desktop's or `dockerd`'s process is found. The disk line is for the system drive only.
-- The leftover notice and the `/ram` details each start PowerShell once, which takes about a second.
+- The leftover notice and each opening or refresh of the card start PowerShell once, which takes about a second.
+- The button under the prompt shows in the desktop app and the terminal. In the VS Code chat panel and on mobile, open the card with `/ram`.
+- As a small floating card, presses may not reach the card, so it has no Refresh button there. Close and open it, or expand it, to read the details again.
 - A mod is not sandboxed: it runs with your own access. This one starts `typeperf` and PowerShell to read memory, CPU and the list of processes, and makes no network request.
 
 ## Checking a change
