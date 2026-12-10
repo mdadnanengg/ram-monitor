@@ -15,6 +15,18 @@ A Claude Code mod that shows memory and CPU use under the prompt, warns when mem
   - Jest or Vitest is called directly with no worker limit. The refusal tells Claude to add `--maxWorkers=50%`.
   - Memory is at or over the limit.
   - Another Jest, Vitest, Mocha or Playwright run is already going on the computer, from any session or terminal.
+- **Leftover notice.** After a turn in which Claude ran a test command, a message says so if a test runner is still running.
+- **`/ram` command.** It answers with the current reading, the highest memory use of the session, free disk space, whether Docker is running, and the five programs using the most memory:
+
+  ```
+  RAM 53% (session peak 71%) · CPU 12%
+  Disk 255 GB free of 476 GB · Docker not running
+  Heaviest programs:
+    chrome  3677 MB (25 processes)
+    node  900 MB
+  ```
+
+- **Panel.** `/ram` also opens a panel beside the conversation with the same lines. The first line follows the readout; **Refresh** reads the disk, Docker and the programs again.
 
 ## Install
 
@@ -50,6 +62,10 @@ To try it for one session without installing it, run `claude --plugin-dir path/t
 - Only Node test runners count as "another run". A Python test run is not seen.
 - The guard is a convenience, not a lock. If its own check fails, the command runs.
 - Each open session starts its own small `typeperf` process (about 10 MB).
+- The session peak starts over when the mod is updated or reloaded.
+- A program's memory is the sum over its processes, which counts shared memory more than once. It ranks programs well; the numbers run high.
+- Docker counts as running when Docker Desktop's or `dockerd`'s process is found. The disk line is for the system drive only.
+- The leftover notice and the `/ram` details each start PowerShell once, which takes about a second.
 - A mod is not sandboxed: it runs with your own access. This one starts `typeperf` and PowerShell to read memory, CPU and the list of processes, and makes no network request.
 
 ## Checking a change
