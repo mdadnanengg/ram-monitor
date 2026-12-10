@@ -1,0 +1,6 @@
+{
+  "name": "ram-monitor",
+  "description": "ram-monitor, a memory and CPU readout with a test-run guard for Claude Code.",
+  "owner": { "name": "Mohammad Adnan" },
+  "plugins": [{ "name": "ram-monitor", "source": "./" }]
+}

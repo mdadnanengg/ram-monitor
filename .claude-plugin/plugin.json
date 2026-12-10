@@ -1,0 +1,20 @@
+{
+  "name": "ram-monitor",
+  "version": "0.1.0",
+  "description": "Shows memory and CPU use under the prompt, warns when memory is high, and stops a test run that would overload the computer.",
+  "author": { "name": "Mohammad Adnan" },
+  "userConfig": {
+    "ramLimit": {
+      "type": "number",
+      "title": "Memory limit (%)",
+      "description": "At or above this memory use, a warning is shown and new test runs are refused.",
+      "default": 85
+    },
+    "testGuard": {
+      "type": "boolean",
+      "title": "Test-run guard",
+      "description": "Refuse a test run when memory is over the limit, when another test run is going, or when Jest or Vitest has no worker limit.",
+      "default": true
+    }
+  }
+}
