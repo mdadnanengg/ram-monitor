@@ -71,6 +71,8 @@ const computer = (
     // Where a test sets them: a command runs until `hold` resolves, and the
     // readings after the first wait for `feedGate`.
     hold: undefined as Promise<void> | undefined,
+    // Where a test sets it, the stop script answers only once this resolves.
+    stopGate: undefined as Promise<void> | undefined,
     feedGate: undefined as Promise<void> | undefined,
     opened: [] as { id: string; placement?: string }[],
     closed: 0,
@@ -136,13 +138,14 @@ const computer = (
 
     return { value: undefined }
   })
-  on('process.run', (_, e) => {
+  on('process.run', async (_, e) => {
     const script = e.argv.join(' ')
     const isStop = script.includes('taskkill')
     const isRunCheck = !isStop && script.includes('Win32_Process')
 
     if (isStop) {
       pc.stops += 1
+      await pc.stopGate
     } else if (isRunCheck) {
       pc.runChecks += 1
     } else if (script.includes('ConvertTo-Json')) {
@@ -683,12 +686,21 @@ test('over the limit, builds and other heavy commands are refused; light ones ru
     'pnpm install',
     'npx tsc --noEmit',
     'docker compose up -d',
+    'cd web && NODE_ENV=production npm run build',
+    'CI=1 npm test',
   ]) {
     const refused = await $.tool.call({ tool: 'Bash', command })
-    expect(refused.deny).toMatch(/memory is at 94% \(limit 85%\)\. Do not start this now/)
+    expect(refused.deny).toMatch(/memory is at 94% \(limit 85%\)\. Do not start (this|a test run) now/)
   }
 
-  for (const command of ['git status', 'npm view react version', 'ls node_modules/next']) {
+  // A command that only mentions a build or a test is not one.
+  for (const command of [
+    'git status',
+    'npm view react version',
+    'ls node_modules/next',
+    'echo npm run build',
+    'git commit -m "fix the npm install step and npm test"',
+  ]) {
     const ran = await $.tool.call({ tool: 'Bash', command })
     expect(ran.deny).toBeUndefined()
   }
@@ -697,9 +709,13 @@ test('over the limit, builds and other heavy commands are refused; light ones ru
 test('memory over the limit for three readings stops the heaviest command, and that command is told', async ($, on) => {
   const pc = computer(on, { freeMb: 960, rows: 4 })
   let release = () => {}
+  let finishStop = () => {}
 
   pc.hold = new Promise<void>(resolve => {
     release = resolve
+  })
+  pc.stopGate = new Promise<void>(resolve => {
+    finishStop = resolve
   })
   pc.heavy = { name: 'node', mb: 3500 }
 
@@ -709,15 +725,18 @@ test('memory over the limit for three readings stops the heaviest command, and t
 
   await $.session.start(START)
   await allReadings(pc)
-  await until(() => pc.toasts.length >= 2)
 
   // Four readings: stopped at the third, and not again at the fourth.
   expect(pc.stops).toBe(1)
-  expect(pc.toasts[1]).toMatch(/stopped Claude's heaviest command \(node, 3500 MB\)/)
 
+  // As on a real computer: the command ends the moment it is stopped, and
+  // the stop script says what it stopped a moment later.
   release()
+  await until(() => false)
+  finishStop()
 
   const out = await call
+  expect(pc.toasts[1]).toMatch(/stopped Claude's heaviest command \(node, 3500 MB\)/)
   expect(out.deny).toBeUndefined()
   expect(out.context?.join(' ')).toMatch(/ram-monitor stopped a command of this session.*85% limit.*node, 3500 MB/)
 })

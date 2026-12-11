@@ -68,14 +68,17 @@ const STOP = [
   "[pscustomobject]@{ name = ($top.Name -replace '\\.exe$', ''); mb = $best.mb } | ConvertTo-Json -Compress",
 ].join('; ')
 
-// A runner counts only where it is the command: at the start, after ; & | (
-// or after npx and the like. `npm install vitest` is not a test run.
-const AS_COMMAND = String.raw`(?:^|[;&|(]\s*|(?:\b(?:npx|bunx|pnpm|yarn|exec)|\s-m)\s+)`
+// A program counts only where it is the command: at the start of a line,
+// after ; & | ( or after npx and the like, with any NAME=value settings in
+// front of it. `npm install vitest` is not a test run, and a command that
+// only mentions one (`echo npm test`, a commit message) is not one either.
+const AS_COMMAND = String.raw`(?:^\s*|[;&|(]\s*|(?:\b(?:npx|bunx|pnpm|yarn|exec)|\s-m)\s+)(?:\w+=\S*\s+)*`
 const TEST_COMMAND = new RegExp(
   AS_COMMAND +
     String.raw`(?:jest|vitest|mocha|pytest|playwright\s+test)(?=\s|$)` +
-    String.raw`|\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?t(?:est[\w:-]*)?(?=\s|$)` +
-    String.raw`|\b(?:go|cargo|dotnet)\s+test\b`,
+    '|' +
+    AS_COMMAND +
+    String.raw`(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?t(?:est[\w:-]*)?(?=\s|$)|(?:go|cargo|dotnet)\s+test\b)`,
   'm',
 )
 const JEST_OR_VITEST = new RegExp(
@@ -87,12 +90,13 @@ const JEST_OR_VITEST = new RegExp(
 // ponytail: a list of the common ones. A heavy command it does not name
 // starts freely and is stopped like any other if memory stays over the limit.
 const HEAVY_COMMAND = new RegExp(
-  String.raw`\b(?:npm|pnpm|yarn|bun)\s+(?:(?:run\s+)?(?:build|dev|start|serve)[\w:-]*|install|ci|i|add)(?=\s|$)` +
-    '|' +
-    AS_COMMAND +
-    String.raw`(?:tsc|vite|next|nest|webpack|turbo|nx)(?=\s|$)` +
-    String.raw`|\b(?:go|cargo|dotnet)\s+(?:build|run)\b` +
-    String.raw`|\bdocker(?:-compose)?\s+(?:compose\s+)?(?:build|up|run)\b`,
+  AS_COMMAND +
+    '(?:' +
+    String.raw`(?:npm|pnpm|yarn|bun)\s+(?:(?:run\s+)?(?:build|dev|start|serve)[\w:-]*|install|ci|i|add)(?=\s|$)` +
+    String.raw`|(?:tsc|vite|next|nest|webpack|turbo|nx)(?=\s|$)` +
+    String.raw`|(?:go|cargo|dotnet)\s+(?:build|run)\b` +
+    String.raw`|docker(?:-compose)?\s+(?:compose\s+)?(?:build|up|run)\b` +
+    ')',
   'm',
 )
 const WORKER_LIMIT =
@@ -323,6 +327,8 @@ export const register: Register = (on, options) => {
   // last time: a command that was running then is told why it ended.
   let stops = 0
   let stopNote = ''
+  // The stop under way, if any.
+  let stopping: Promise<void> | null = null
   // The test run going now, measured from the readings: memory in use when
   // it started and the most in use since.
   // ponytail: everything that grew meanwhile is counted as the run's, and the
@@ -426,7 +432,7 @@ export const register: Register = (on, options) => {
               // session started is stopped. Still over 15 seconds later, the
               // next one is.
               over = 0
-              void stopHeaviest($).then(found => {
+              stopping = stopHeaviest($).then(found => {
                 if (found !== null) {
                   stops += 1
                   stopNote = `ram-monitor stopped a command of this session: memory stayed at or over the ${at}% limit (it was at ${ram}%), and that command was the heaviest work this session had started (${found.name}, ${found.mb} MB). Do not simply run it again. Make it smaller (fewer test files, one worker, a smaller build), or tell the user that it does not fit under their limit.`
@@ -539,6 +545,9 @@ export const register: Register = (on, options) => {
 
     const before = stops
     const out = await next(e)
+    // A command ends the moment it is stopped, before the stop script has
+    // said what it stopped: a stop under way is waited for.
+    await stopping?.catch(() => {})
 
     if (mine !== null) {
       if (run === mine) {
