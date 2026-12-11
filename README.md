@@ -2,9 +2,14 @@
 
 A Claude Code mod that shows memory use under the prompt, opens a panel with memory, CPU, disk and the heaviest programs, warns when memory is high, and stops a test run that would overload the computer. Windows only.
 
+![The RAM monitor panel: bars for memory, CPU and disk, then the five heaviest programs](docs/panel.png)
+
 ## What it does
 
 - **Readout.** A button in the row under the prompt, `RAM 53%`, refreshed every 5 seconds. A click opens the panel, a second click closes it.
+
+  ![The RAM button in the row under the prompt, beside another mod's button](docs/button.png)
+
 - **Warning.** A message when memory reaches the limit (85% unless you change it). It shows once, and again only after memory has dropped 5 points below the limit.
 - **Test guard.** Before Claude runs a test command in Bash or PowerShell, the mod refuses the run when:
   - Jest or Vitest is called directly with no worker limit. The refusal tells Claude to add `--maxWorkers=50%`.
