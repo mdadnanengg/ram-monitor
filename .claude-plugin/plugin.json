@@ -1,6 +1,7 @@
 {
   "name": "ram-monitor",
   "version": "0.3.3",
+  "license": "MIT",
   "description": "Shows memory use under the prompt and a panel with memory, CPU, disk and the heaviest programs, warns when memory is high, and stops a test run that would overload the computer.",
   "author": { "name": "Mohammad Adnan" },
   "types": "./types/index.d.ts",
