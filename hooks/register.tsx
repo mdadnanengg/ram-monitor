@@ -573,7 +573,9 @@ export const register: Register = (on, options) => {
     }
 
     return { ...out, context: [...(out.context ?? []), stopNote] }
-  })
+    // If this hook itself fails, the command still runs: `next` runs it, or
+    // where it has already run, hands back what it answered.
+  }).catch(($, e, next) => next(e))
 
   // After a turn that ran tests, say so if a test runner is still alive.
   on('turn.complete', ($, e, next) => {
