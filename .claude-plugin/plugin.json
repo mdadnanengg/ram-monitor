@@ -1,9 +1,15 @@
 {
   "name": "ram-monitor",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "license": "MIT",
   "description": "Shows memory use under the prompt and a panel with memory, CPU, disk and the heaviest programs. An optional memory guard, off until you choose a limit in the panel, refuses Claude's heavy commands while memory is over the limit and stops its heaviest one if memory stays there.",
   "author": { "name": "Mohammad Adnan" },
+  "homepage": "https://github.com/mdadnanengg/ram-monitor",
+  "repository": "https://github.com/mdadnanengg/ram-monitor",
+  "supportUrl": "https://github.com/mdadnanengg/ram-monitor/issues",
+  "keywords": ["memory", "ram", "cpu", "windows", "monitor", "tests"],
+  "icon": "./.claude-plugin/icon.png",
+  "network": { "hosts": [] },
   "types": "./types/index.d.ts",
   "userConfig": {
     "workerMb": {
