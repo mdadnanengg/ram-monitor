@@ -1,8 +1,8 @@
 # ram-monitor
 
-A Claude Code mod that shows memory use under the prompt and opens a panel with memory, CPU, disk and the heaviest programs. An optional test guard stops Claude from starting test runs that would fill the computer's memory. Windows only.
+A Claude Code mod that shows memory use under the prompt and opens a panel with memory, CPU, disk and the heaviest programs. An optional memory guard keeps Claude's own work under a limit you choose: it refuses heavy commands while memory is over the limit, and stops the heaviest one if memory stays there. Windows only.
 
-![The RAM monitor panel: bars for memory, CPU and disk, the five heaviest programs, then the test guard with its Off button and four limits](docs/panel.png)
+![The RAM monitor panel: bars for memory, CPU and disk, the five heaviest programs, then the memory guard, on at 70%](docs/panel.png)
 
 ## What it does
 
@@ -15,22 +15,26 @@ A Claude Code mod that shows memory use under the prompt and opens a panel with 
   - The system drive, with the GB free.
   - Whether Docker is running.
   - The five programs using the most memory, under the names Windows gives them, each with its process count and its MB.
-  - The test guard: Off, or on at 70%, 80%, 85% or 90%.
+  - The memory guard: Off, or on at 70%, 80%, 85% or 90%.
 
-  A bar is blue, and red from 90%. While the test guard is on, memory and the programs turn red at its limit instead. Memory and CPU follow the readout. Disk, Docker and the programs are read when the session starts, when the panel opens, and every 30 seconds while it is open.
+  A bar is blue, and red from 90%. While the memory guard is on, memory and the programs turn red at its limit instead. Memory and CPU follow the readout. Disk, Docker and the programs are read when the session starts, when the panel opens, and every 30 seconds while it is open.
 - **`/ram` command.** It opens the panel and answers with one line: the reading and the highest memory use of the session.
 
   ```
   RAM 53% (session peak 71%) · CPU 12%
   ```
 
-## Test guard (optional)
+## Memory guard (optional)
 
-The guard is off after an install. Until you turn it on, the mod only shows memory: it warns about nothing and refuses nothing.
+The guard is off after an install. Until you turn it on, the mod only shows memory: it warns about nothing, refuses nothing and stops nothing.
 
-**What it is for.** A test runner starts several workers at once, by default about one for each processor, and a worker of a large project can grow to 2 or 3 GB. Six workers of 3 GB do not fit in a 16 GB computer: memory fills up, Windows moves programs to disk, and everything slows down until the run ends. When Claude is about to start such a run, the guard stops it before it begins and tells Claude how many workers fit.
+**What it is for.** Claude can start work that takes more memory than the computer has left. A test runner starts several workers at once, and a worker of a large project can grow to 3 GB or more; a build or a dev server can do the same. Memory fills up, Windows moves programs to disk, and everything slows down until the work ends. The guard keeps what Claude starts under a limit you choose.
 
-**Turning it on and off.** Open the panel and press a limit under Test guard: 70%, 80%, 85% or 90% of memory. Press Off to turn it off again. The choice is kept, and every session follows it. A lower limit refuses sooner and leaves more memory for your other programs.
+**What it cannot do.** It limits only what Claude starts in a session. It cannot shrink the Claude app, your browser or anything you opened yourself. If those alone are over the limit, the guard says so and stops nothing.
+
+![The message when memory is over the limit and nothing Claude started is holding it](docs/nothing-to-stop.png)
+
+**Turning it on and off.** Open the panel and press a limit under Memory guard: 70%, 80%, 85% or 90% of memory. Press Off to turn it off again. The choice is kept, and every session follows it. A lower limit leaves more memory for your other programs and less for Claude's work.
 
 **What it does while it is on.**
 
@@ -38,13 +42,14 @@ The guard is off after an install. Until you turn it on, the mod only shows memo
 
   ![The warning: memory is at 93%, over the limit of 85%](docs/warning.png)
 
-- **Refusals.** Before Claude runs a test command in Bash or PowerShell, the mod refuses the run when:
+- **Refusals at the start.** While memory is at or over the limit, Claude's heavy commands in Bash or PowerShell are refused: test runs, builds, installs, dev servers and Docker. Light commands always run. A test run is also refused when:
   - Jest or Vitest is called directly with no worker limit.
-  - Memory is at or over the limit.
-  - Jest or Vitest asks for more workers than fit in the memory left under the limit. A limit such as `--maxWorkers=50%` follows the processors, not the memory: on 12 processors it starts six workers, whatever is free.
+  - It asks for more workers than fit in the memory left under the limit. A limit such as `--maxWorkers=50%` follows the processors, not the memory: on 12 processors it starts six workers, whatever is free.
   - Another Jest, Vitest, Mocha or Playwright run is already going on the computer, from any session or terminal.
 
-  A refusal for workers names the number that fits, for example `--maxWorkers=2`, so Claude can run the command again with it. One worker always fits while memory is under the limit.
+  A refusal for workers names the number that fits, for example `--maxWorkers=2`, so Claude can run the command again with it.
+- **Stopping.** If memory stays at or over the limit for 15 seconds, the mod stops the heaviest command the session started, with everything that command started, and tells you and Claude what it stopped and why. If memory is still over the limit 15 seconds later, it stops the next one. A command holding less than 500 MB is left alone. The stopped command's results are lost.
+- **Learning the real size.** The mod measures how much memory a test run of 15 seconds or more took and keeps that figure for the folder. The next run there is judged by it. Until a folder has been measured, the figure in the settings is used. With a measured size a run can be refused outright because it does not fit; the answer is then a higher limit or fewer open programs.
 - **Leftover notice.** After a turn in which Claude ran a test command, a message says so if a test runner is still running.
 
 ## Install
@@ -69,7 +74,7 @@ To try it for one session without installing it, run `claude --plugin-dir path/t
 
 ## Settings
 
-- **Memory per test worker (MB)**: 2000 by default. While the test guard is on, it divides the memory left under its limit by this figure to find how many workers fit. Raise it for a project whose workers grow larger.
+- **Memory per test worker (MB)**: 2000 by default. What a test worker is taken to need in a folder where no test run has been measured yet.
 
 The guard's limit is not a setting. It is chosen in the panel.
 
@@ -82,7 +87,9 @@ The guard's limit is not a setting. It is chosen in the panel.
 - Each open session starts its own small `typeperf` process (about 10 MB).
 - The session peak starts over when the mod is updated or reloaded.
 - A program's memory is what its processes have reserved, not what is in RAM at that moment. When memory runs out, Windows moves a heavy program's pages to disk; counted by RAM alone, the program that filled the memory would drop out of the list.
-- The guard cannot limit a run that is already going, and it does not know how large a project's workers grow. It refuses at the start, from the memory free at that moment and the per-worker figure in the settings.
+- The guard is not a hard cap. A command can pass the limit for up to 15 seconds before it is stopped, and a command that is not on the list of heavy ones starts freely.
+- Stopping works on the commands of the session the mod runs in. Each session watches its own.
+- A measured test size counts everything that grew while the run was going, and the last run's size stands for the next, whatever that one runs. A run of one small file teaches a small figure.
 - Docker counts as running when Docker Desktop's or `dockerd`'s process is found. The disk line is for the system drive only.
 - The leftover notice and each read of the panel's details start PowerShell once, which takes about a second.
 - The button shows memory only. A longer button is cut to an ellipsis in that row, so CPU is in the panel.

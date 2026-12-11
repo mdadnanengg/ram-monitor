@@ -1,6 +1,6 @@
 {
   "name": "ram-monitor",
-  "description": "ram-monitor, a memory readout with a panel for memory, CPU, disk and the heaviest programs, and an optional test-run guard for Claude Code.",
+  "description": "ram-monitor, a memory readout with a panel for memory, CPU, disk and the heaviest programs, and an optional memory guard for Claude Code.",
   "owner": { "name": "Mohammad Adnan" },
   "plugins": [{ "name": "ram-monitor", "source": "./" }]
 }
