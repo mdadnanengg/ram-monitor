@@ -78,6 +78,19 @@ To try it for one session without installing it, run `claude --plugin-dir path/t
 
 The guard's limit is not a setting. It is chosen in the panel.
 
+## What it runs on your computer
+
+A mod is not sandboxed: it runs with your own access. This is everything this one starts, keeps and sends.
+
+- **`typeperf`**, a Windows tool: one process for each open session, to read free memory and CPU use every 5 seconds.
+- **PowerShell**, for short reads:
+  - the computer's memory size and processor count, once a session;
+  - the heaviest programs, the system drive and whether Docker is running, when the panel opens and every 30 seconds while it is open;
+  - with the memory guard on, the test runners now running, before a test run starts and after a turn that ran one.
+- **`taskkill`**, only with the memory guard on and only after memory has stayed over your limit for 15 seconds: it stops the heaviest command the session itself started. It never stops the app, another session or a program you opened.
+- **Kept on your computer**, in the mod's own store: the limit you chose, and the memory a test run took in each folder. Nothing else is kept.
+- **Sent anywhere**: nothing. The mod makes no network request.
+
 ## Limits
 
 - Windows only. It reads the counters with `typeperf` and PowerShell, by their English names. On another system it shows nothing.
@@ -96,7 +109,6 @@ The guard's limit is not a setting. It is chosen in the panel.
 - The button is drawn in the desktop app and the terminal. In the VS Code chat panel and on mobile, open the panel with `/ram`.
 - A program with no description in Windows is listed under its process name.
 - On the terminal the bars are lines of characters sized to the panel's width as the app reports it, so a bar can end a little short of the edge.
-- A mod is not sandboxed: it runs with your own access. This one starts `typeperf` and PowerShell to read memory, CPU and the list of processes, and makes no network request.
 
 ## Checking a change
 
