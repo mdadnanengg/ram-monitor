@@ -10,9 +10,22 @@ const RAN = {
   isStderrTruncated: false,
 }
 
+// What the PowerShell script prints: each program with the description
+// Windows holds for it, which some have none of.
+const PRINTED = {
+  top: [
+    { name: 'chrome', label: 'Google Chrome', mb: 2100, count: 24 },
+    { name: 'svchost', label: 'Host Process for Windows Services', mb: 1100, count: 88 },
+    { name: 'node', label: null, mb: 900, count: 1 },
+  ],
+  isDockerRunning: true,
+  diskFreeGb: 120,
+  diskTotalGb: 480,
+  totalMb: 16000,
+}
 const DETAILS: Details = {
   top: [
-    { name: 'chrome', mb: 2100, count: 24 },
+    { name: 'Google Chrome', mb: 2100, count: 24 },
     { name: 'node', mb: 900, count: 1 },
   ],
   isDockerRunning: true,
@@ -21,14 +34,17 @@ const DETAILS: Details = {
   totalMb: 16000,
 }
 
-// Stands for the computer: 16000 MB in all, `freeMb` of it free, and
-// `running` test runs already going (a test may change it later).
-const computer = (on: On, { freeMb = 12000, running = 0 } = {}) => {
+// Stands for the computer: 16000 MB in all, `freeMb` of it free, `running`
+// test runs already going (a test may change it later), and `rows` readings
+// from typeperf before it falls silent.
+const computer = (on: On, { freeMb = 12000, running = 0, rows = 1 } = {}) => {
   const pc = {
     toasts: [] as string[],
     running,
-    status: [] as (string | undefined)[],
+    detailReads: 0,
     opened: [] as { id: string; placement?: string }[],
+    closed: 0,
+    isPanelShown: false,
   }
 
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -37,14 +53,29 @@ const computer = (on: On, { freeMb = 12000, running = 0 } = {}) => {
   on('command.register', () => ({ value: { command: 'ram' } }))
   on('ui.open', (_, e) => {
     pc.opened.push(e)
+    pc.isPanelShown = true
 
     return { value: { isPlaced: true } }
   })
-  on('ui.status', (_, e) => {
-    pc.status.push(e.text)
+  on('ui.close', () => {
+    pc.closed += 1
+    pc.isPanelShown = false
 
     return { value: undefined }
   })
+  on('ui.panes', () => ({
+    value: pc.isPanelShown
+      ? [
+          {
+            id: 'ram-monitor',
+            title: 'RAM monitor',
+            isShown: true,
+            isFocused: false,
+            isPlaced: true,
+          },
+        ]
+      : [],
+  }))
   on('ui.toast', (_, e) => {
     pc.toasts.push(e.text)
 
@@ -53,13 +84,17 @@ const computer = (on: On, { freeMb = 12000, running = 0 } = {}) => {
   on('process.run', (_, e) => {
     const script = e.argv.join(' ')
 
+    if (script.includes('ConvertTo-Json')) {
+      pc.detailReads += 1
+    }
+
     return {
       value: {
         ...RAN,
         stdout: script.includes('Win32_Process')
           ? `${pc.running}\r\n`
           : script.includes('ConvertTo-Json')
-            ? `${JSON.stringify(DETAILS)}\r\n`
+            ? `${JSON.stringify(PRINTED)}\r\n`
             : `${16000 * 1_048_576}\r\n`,
       },
     }
@@ -70,9 +105,14 @@ const computer = (on: On, { freeMb = 12000, running = 0 } = {}) => {
     const pieces = [
       '\r\n"(PDH-CSV 4.0)"',
       ',"\\\\PC\\Memory\\Available MBytes","\\\\PC\\Processor(_Total)\\% Processor Time"',
-      '\r\n"12/10/2026 20:53:36.091"',
-      `,"${freeMb}.000000","17.280085"`,
     ]
+
+    for (let row = 0; row < rows; row++) {
+      pieces.push(
+        `\r\n"12/10/2026 20:53:3${row}.091"`,
+        `,"${freeMb}.000000","17.280085"`,
+      )
+    }
 
     for (const text of pieces) {
       yield { stream: 'stdout' as const, text }
@@ -150,13 +190,12 @@ test('a test run is refused while another one is going', async ($, on) => {
   expect(other.deny).toBeUndefined()
 })
 
-test('the reading is shown, and high memory warns and refuses a test run', async ($, on) => {
+test('high memory warns and refuses a test run', async ($, on) => {
   const pc = computer(on, { freeMb: 960 })
 
   await $.session.start(START)
   await until(() => pc.toasts.length >= 1)
 
-  expect(pc.status).toEqual(['RAM 94% · CPU 17%'])
   expect(pc.toasts[0]).toMatch(/Memory is at 94% \(limit 85%\)/)
 
   const refused = await $.tool.call({ tool: 'Bash', command: 'npm test' })
@@ -198,7 +237,7 @@ test('a test runner still alive after the turn is reported, once', async ($, on)
   expect(pc.toasts.length).toBe(1)
 })
 
-test('/ram opens the card as a widget and answers with one line', async ($, on) => {
+test('/ram opens the panel beside the conversation and answers with one line', async ($, on) => {
   const pc = computer(on, { freeMb: 8000 })
 
   await $.session.start(START)
@@ -211,26 +250,62 @@ test('/ram opens the card as a widget and answers with one line', async ($, on) 
   }
 
   expect(ran.text).toBe('RAM 50% (session peak 50%) · CPU 17%')
-  expect(pc.opened[0]).toEqual({
-    id: 'ram-monitor',
-    title: 'RAM monitor',
-    placement: 'widget',
-  })
+  // No placement asked for: the panel docks beside the conversation.
+  expect(pc.opened[0]).toEqual({ id: 'ram-monitor', title: 'RAM monitor' })
 })
 
-test('the card draws the meters, Docker and the programs on every surface', async ($, on) => {
+test('the reading is a button under the prompt: a press opens the panel, the next closes it', async ($, on) => {
+  const pc = computer(on)
+  stored(on, { ram: 69, cpu: 14, peak: 70 }, null)
+
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({
+      plugin: 'ram-monitor',
+      component: 'SessionMode',
+      props: { modes: [] },
+      surface,
+    })
+    const before = pc.opened.length
+
+    expect((await ui.find({ type: 'Button', key: 'ram' }))?.text).toBe('RAM 69%')
+
+    await ui.press({ key: 'ram' })
+    expect(pc.opened.length).toBe(before + 1)
+
+    const closed = pc.closed
+    await ui.press({ key: 'ram' })
+    expect(pc.closed).toBe(closed + 1)
+    await ui.unmount()
+  }
+})
+
+test('with no reading there is no button', async ($, on) => {
   computer(on)
-  stored(on, { ram: 69, cpu: 14, peak: 70 }, DETAILS)
+  stored(on, null, null)
+
+  const ui = await $.ui.mount({
+    plugin: 'ram-monitor',
+    component: 'SessionMode',
+    props: { modes: [] },
+    surface: 'desktop',
+  })
+  expect(await ui.find({ type: 'Button', key: 'ram' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('the panel draws the meters, Docker and the programs on every surface', async ($, on) => {
+  computer(on)
+  stored(on, { ram: 88, cpu: 14, peak: 90 }, DETAILS)
 
   for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     const ui = await $.ui.mount({ ...CARD, surface })
     const texts = (await ui.findAll({ type: 'Text' })).map(one => one.text)
-    const isBar = (text: string) => /^\u2501+$/.test(text)
+    const isLine = (text: string) => /^\u2501+$/.test(text)
 
-    expect(texts.filter(text => !isBar(text))).toEqual([
+    expect(texts.filter(text => !isLine(text))).toEqual([
       'Memory',
-      'peak 70% · limit 85%',
-      '69%',
+      'peak 90% · limit 85%',
+      '88%',
       'CPU',
       '14%',
       'Disk',
@@ -239,37 +314,97 @@ test('the card draws the meters, Docker and the programs on every surface', asyn
       'Docker',
       'Running',
       'Heaviest programs',
-      'chrome (24)',
+      'Google Chrome (24)',
       '2100 MB',
       'node',
       '900 MB',
     ])
-    // Each bar is its filled part then the rest: 40 cells for a meter, and
-    // 10 for a program (40 less the name, the MB and two gaps).
-    expect(texts.filter(isBar).map(text => text.length)).toEqual([
-      28, 12, // memory 69%
-      6, 34, // CPU 14%
-      30, 10, // disk 75%
-      1, 9, // chrome, 13% of memory
-      1, 9, // node, 6%
-    ])
-    expect((await ui.find({ type: 'Button', key: 'refresh' }))?.text).toBe('Refresh')
+
+    const drawings = await ui.findAll({ type: 'Svg' })
+
+    if (surface === 'terminal') {
+      // No drawings there: each bar is its filled part then the rest, 40 cells.
+      expect(drawings).toEqual([])
+      expect(texts.filter(isLine).map(text => text.length)).toEqual([
+        35, 5, // memory 88%
+        6, 34, // CPU 14%
+        30, 10, // disk 75%
+        5, 35, // chrome, 13% of memory
+        2, 38, // node, 6%
+      ])
+    } else {
+      // One drawing a bar, filled to its value: red at the limit, else blue.
+      const fills = drawings.map(one =>
+        /<rect width="(\d+)" height="4" fill="(#\w+)"\/><\/svg>$/
+          .exec((one.props as { source: string }).source)
+          ?.slice(1)
+          .join(' '),
+      )
+
+      expect(fills).toEqual([
+        '88 #ef4444',
+        '14 #3b82f6',
+        '75 #3b82f6',
+        '13 #3b82f6',
+        '6 #3b82f6',
+      ])
+    }
+
+    expect(await ui.findAll({ type: 'Button' })).toEqual([])
     await ui.unmount()
   }
 })
 
-test('before anything is read the card says so, and as a widget it has no button', async ($, on) => {
+test('before anything is read the panel says so', async ($, on) => {
   computer(on)
   stored(on, null, null)
 
-  const ui = await $.ui.mount({
-    ...CARD,
-    props: { ...CARD.props, placement: 'widget' },
-    surface: 'desktop',
-  })
+  const ui = await $.ui.mount({ ...CARD, surface: 'desktop' })
   const texts = (await ui.findAll({ type: 'Text' })).map(one => one.text)
 
   expect(texts).toEqual(['No reading yet.', 'Reading disk and programs…'])
-  expect(await ui.find({ type: 'Button', key: 'refresh' })).toBeUndefined()
   await ui.unmount()
+})
+
+test('the details are read at the start, and every sixth reading while the panel is open', async ($, on) => {
+  const pc = computer(on, { rows: 6 })
+
+  pc.isPanelShown = true
+  await $.session.start(START)
+  await until(() => pc.detailReads >= 2)
+  expect(pc.detailReads).toBe(2)
+})
+
+test('with the panel closed the details are read once, at the start', async ($, on) => {
+  const pc = computer(on, { rows: 6 })
+
+  await $.session.start(START)
+  await until(() => pc.detailReads >= 2)
+  expect(pc.detailReads).toBe(1)
+})
+
+test('a program is listed under the name Windows gives it', async ($, on) => {
+  computer(on)
+
+  const kept: Details[] = []
+
+  on('state.get', () => ({ value: { value: null, version: 1 } }))
+  on('state.set', (_, e) => {
+    if (e.key === 'details' && e.value !== null) {
+      kept.push(e.value as Details)
+    }
+
+    return { value: { isSet: true, version: 1 } }
+  })
+
+  await $.command.run(RAM)
+  await until(() => kept.length > 0)
+
+  // Windows' description, the mod's own name for svchost, and the bare name
+  // where Windows has none.
+  expect(kept[0]?.top.map(program => program.name)).toEqual([
+    'Google Chrome',
+    'Windows services',
+    'node',
+  ])
 })

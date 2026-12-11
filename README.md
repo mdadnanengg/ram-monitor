@@ -1,29 +1,24 @@
 # ram-monitor
 
-A Claude Code mod that shows memory and CPU use under the prompt, warns when memory is high, and stops a test run that would overload the computer. Windows only.
+A Claude Code mod that shows memory use under the prompt, opens a panel with memory, CPU, disk and the heaviest programs, warns when memory is high, and stops a test run that would overload the computer. Windows only.
 
 ## What it does
 
-- **Readout.** A line under the prompt, refreshed every 5 seconds:
-
-  ```
-  RAM 53% · CPU 12%
-  ```
-
+- **Readout.** A button in the row under the prompt, `RAM 53%`, refreshed every 5 seconds. A click opens the panel, a second click closes it.
 - **Warning.** A message when memory reaches the limit (85% unless you change it). It shows once, and again only after memory has dropped 5 points below the limit.
 - **Test guard.** Before Claude runs a test command in Bash or PowerShell, the mod refuses the run when:
   - Jest or Vitest is called directly with no worker limit. The refusal tells Claude to add `--maxWorkers=50%`.
   - Memory is at or over the limit.
   - Another Jest, Vitest, Mocha or Playwright run is already going on the computer, from any session or terminal.
 - **Leftover notice.** After a turn in which Claude ran a test command, a message says so if a test runner is still running.
-- **Card.** `/ram` opens it: a small floating card where the app has them, and a panel beside the conversation elsewhere. It shows:
-  - Memory and CPU, each as a thin bar with its percent. The memory row also shows the session peak and your limit.
-  - The system drive as a bar, with the GB free.
+- **Panel.** The button or `/ram` opens it beside the conversation. Each row has its figure at the right and a thin bar under it:
+  - Memory and CPU. The memory row also shows the session peak and your limit.
+  - The system drive, with the GB free.
   - Whether Docker is running.
-  - The five programs using the most memory, each with its process count, a bar for its share of memory, and its MB.
+  - The five programs using the most memory, under the names Windows gives them, each with its process count and its MB.
 
-  A bar is green when low, amber from 70% and red at the limit (your memory limit for memory and programs, 90% for CPU and disk). Memory and CPU follow the readout. Disk, Docker and the programs are read when the card opens. Expanded or as a panel, the card has a **Refresh** button that reads them again.
-- **`/ram` command.** It opens the card and answers with one line: the reading and the highest memory use of the session.
+  A bar is blue, and red at the limit (your memory limit for memory and programs, 90% for CPU and disk). Memory and CPU follow the readout. Disk, Docker and the programs are read when the session starts, when the panel opens, and every 30 seconds while it is open.
+- **`/ram` command.** It opens the panel and answers with one line: the reading and the highest memory use of the session.
 
   ```
   RAM 53% (session peak 71%) · CPU 12%
@@ -54,7 +49,7 @@ To try it for one session without installing it, run `claude --plugin-dir path/t
 ## Settings
 
 - **Memory limit (%)**: 85 by default. At or above it, the warning shows and new test runs are refused.
-- **Test-run guard**: on by default. Turn it off to keep only the readout and the warning.
+- **Test-run guard**: on by default. Turn it off to keep only the readout, the panel and the warning.
 
 ## Limits
 
@@ -66,10 +61,11 @@ To try it for one session without installing it, run `claude --plugin-dir path/t
 - The session peak starts over when the mod is updated or reloaded.
 - A program's memory is the sum over its processes, which counts shared memory more than once. It ranks programs well; the numbers run high.
 - Docker counts as running when Docker Desktop's or `dockerd`'s process is found. The disk line is for the system drive only.
-- The leftover notice and each opening or refresh of the card start PowerShell once, which takes about a second.
-- The readout is plain text and cannot be clicked. The card opens with `/ram`.
-- The bars are lines of characters sized to the card's width as the app reports it, so on some surfaces a bar can end a little short of the edge.
-- As a small floating card, presses may not reach the card, so it has no Refresh button there. Close and open it, or expand it, to read the details again.
+- The leftover notice and each read of the panel's details start PowerShell once, which takes about a second.
+- The button shows memory only. A longer button is cut to an ellipsis in that row, so CPU is in the panel.
+- The button is drawn in the desktop app and the terminal. In the VS Code chat panel and on mobile, open the panel with `/ram`.
+- A program with no description in Windows is listed under its process name.
+- On the terminal the bars are lines of characters sized to the panel's width as the app reports it, so a bar can end a little short of the edge.
 - A mod is not sandboxed: it runs with your own access. This one starts `typeperf` and PowerShell to read memory, CPU and the list of processes, and makes no network request.
 
 ## Checking a change
