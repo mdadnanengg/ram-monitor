@@ -31,6 +31,43 @@ const DETAILS = [
   "[pscustomobject]@{ top = @($top); isDockerRunning = [bool]($p | Where-Object { $_.Name -match '^(com\\.docker\\.backend|dockerd|Docker Desktop)$' }); diskFreeGb = [math]::Round($d.Free / 1GB); diskTotalGb = [math]::Round(($d.Free + $d.Used) / 1GB); totalMb = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1MB) } | ConvertTo-Json -Depth 3 -Compress",
 ].join('; ')
 
+// The guard stops work only after this many readings in a row over the
+// limit (15 seconds), and only work that holds at least this much: stopping
+// less would not bring memory down.
+const STOP_AFTER = 3
+const STOP_FROM_MB = 500
+// Stops the heaviest command this session started, and prints its heaviest
+// program and the MB the command held; prints nothing where there is none.
+//
+// The session is the nearest claude.exe above this script. Its commands are
+// the shells it started, each with everything under it; the app itself,
+// other sessions and the programs the user opened are never under one.
+// A child counts only if it is younger than its parent: Windows reuses
+// process numbers, and a stale one must not put a stranger in the tree.
+//
+// ponytail: a helper the app starts through a shell (an MCP server, say)
+// looks like a command here. It is left alone unless it is the heaviest and
+// over the floor; tell them apart by their command line if one is ever hit.
+const STOP = [
+  '$all = Get-CimInstance Win32_Process',
+  '$byId = @{}; $kids = @{}',
+  'foreach ($p in $all) { $byId[[int]$p.ProcessId] = $p; $k = [int]$p.ParentProcessId; if (-not $kids.ContainsKey($k)) { $kids[$k] = @() }; $kids[$k] += $p }',
+  'function Get-Kids($p) { @($kids[[int]$p.ProcessId] | Where-Object { $_ -and $_.ProcessId -ne $p.ProcessId -and $_.CreationDate -ge $p.CreationDate }) }',
+  'function Get-Tree($root) { $seen = @{}; $todo = @($root); $out = @(); while ($todo.Count -gt 0) { $p = $todo[0]; $todo = @($todo | Select-Object -Skip 1); if ($seen.ContainsKey([int]$p.ProcessId)) { continue }; $seen[[int]$p.ProcessId] = 1; $out += $p; $todo += Get-Kids $p }; $out }',
+  '$session = $byId[$PID]; $n = 0',
+  "while ($session -and $session.Name -ne 'claude.exe' -and $n -lt 8) { $session = $byId[[int]$session.ParentProcessId]; $n++ }",
+  "if (-not $session -or $session.Name -ne 'claude.exe') { exit }",
+  '$best = $null',
+  "foreach ($root in (Get-Kids $session)) { if ($root.Name -notmatch '^(cmd|bash|sh|powershell|pwsh)\\.exe$') { continue }; $tree = @(Get-Tree $root); if (@($tree | Where-Object { $_.ProcessId -eq $PID }).Count -gt 0) { continue }; $mb = [math]::Round(($tree | Measure-Object PrivatePageCount -Sum).Sum / 1MB); if ($best -eq $null -or $mb -gt $best.mb) { $best = @{ root = $root; tree = $tree; mb = $mb } } }",
+  `if ($best -eq $null -or $best.mb -lt ${STOP_FROM_MB}) { exit }`,
+  '$top = $best.tree | Sort-Object PrivatePageCount -Descending | Select-Object -First 1',
+  // The shell may be one the app keeps for its next command: what it
+  // started is stopped, and the shell itself only where it started nothing.
+  '$targets = @(Get-Kids $best.root); if ($targets.Count -eq 0) { $targets = @($best.root) }',
+  'foreach ($t in $targets) { taskkill /PID $t.ProcessId /T /F 2>$null | Out-Null }',
+  "[pscustomobject]@{ name = ($top.Name -replace '\\.exe$', ''); mb = $best.mb } | ConvertTo-Json -Compress",
+].join('; ')
+
 // A runner counts only where it is the command: at the start, after ; & | (
 // or after npx and the like. `npm install vitest` is not a test run.
 const AS_COMMAND = String.raw`(?:^|[;&|(]\s*|(?:\b(?:npx|bunx|pnpm|yarn|exec)|\s-m)\s+)`
@@ -43,6 +80,19 @@ const TEST_COMMAND = new RegExp(
 )
 const JEST_OR_VITEST = new RegExp(
   AS_COMMAND + String.raw`(?:jest|vitest)(?=\s|$)`,
+  'm',
+)
+// Other work that takes memory by the GB: builds, installs, dev servers and
+// Docker.
+// ponytail: a list of the common ones. A heavy command it does not name
+// starts freely and is stopped like any other if memory stays over the limit.
+const HEAVY_COMMAND = new RegExp(
+  String.raw`\b(?:npm|pnpm|yarn|bun)\s+(?:(?:run\s+)?(?:build|dev|start|serve)[\w:-]*|install|ci|i|add)(?=\s|$)` +
+    '|' +
+    AS_COMMAND +
+    String.raw`(?:tsc|vite|next|nest|webpack|turbo|nx)(?=\s|$)` +
+    String.raw`|\b(?:go|cargo|dotnet)\s+(?:build|run)\b` +
+    String.raw`|\bdocker(?:-compose)?\s+(?:compose\s+)?(?:build|up|run)\b`,
   'm',
 )
 const WORKER_LIMIT =
@@ -74,7 +124,8 @@ const askedWorkers = (command: string, cores: number) => {
 }
 
 const PANE = 'ram-monitor'
-// What the panel offers for the test guard: off, or on at one of these limits.
+// What the panel offers for the memory guard: off, or on at one of these
+// limits.
 const LIMITS = [null, 70, 80, 85, 90]
 // The panel's details are read again after this many readings while it is
 // open: every 30 seconds.
@@ -87,7 +138,7 @@ const NAMES: Record<string, string> = {
   MsMpEng: 'Microsoft Defender',
   vmmem: 'Virtual machine (WSL, Docker)',
 }
-const LINE = '\u2501'
+const LINE = '━'
 // The bar's blue and red, and a grey track that reads on a dark and a light
 // theme. A drawing takes no theme key.
 const BLUE = '#3b82f6'
@@ -109,6 +160,18 @@ const countRunningTests = ($: EngineInterface) =>
     .run(powershell(RUNNING_TESTS), { timeoutMs: 20_000 })
     .then(ran => Number.parseInt(ran.stdout, 10) || 0)
     .catch(() => 0)
+
+// What was stopped; null where nothing this session started is heavy enough,
+// or the script could not run.
+const stopHeaviest = ($: EngineInterface) =>
+  $.process
+    .run(powershell(STOP), { timeoutMs: 20_000 })
+    .then(ran => {
+      const found = JSON.parse(ran.stdout) as { name?: unknown; mb?: unknown }
+
+      return { name: String(found.name), mb: Number(found.mb) || 0 }
+    })
+    .catch(() => null)
 
 // What the PowerShell script printed, held to the shape the card draws.
 const toDetails = (text: string): Details | null => {
@@ -172,9 +235,9 @@ const togglePanel = async ($: EngineInterface) => {
   await openPanel($)
 }
 
-// The test guard's limit is chosen in the panel and kept in the mod's store,
-// which every session shares. Null is off, and so is a store with nothing
-// chosen yet: the mod only shows memory until its user asks for more.
+// The memory guard's limit is chosen in the panel and kept in the mod's
+// store, which every session shares. Null is off, and so is a store with
+// nothing chosen yet: the mod only shows memory until its user asks for more.
 // Undefined where the store cannot be read.
 const keptLimit = async ($: EngineInterface) => {
   try {
@@ -193,6 +256,22 @@ const keepLimit = async ($: EngineInterface, value: number | null) => {
   await $.store.set('ramLimit', value ?? 0)
 }
 
+// The MB a test worker took the last time tests ran in this folder; null
+// where no run has been measured there.
+const keptSize = async ($: EngineInterface, folder: string) => {
+  try {
+    const kept = Number(await $.store.get(`size:${folder}`))
+
+    return kept > 0 ? kept : null
+  } catch {
+    return null
+  }
+}
+
+// Never rejects: a size that could not be kept is measured again next time.
+const keepSize = ($: EngineInterface, folder: string, size: number) =>
+  $.store.set(`size:${folder}`, size).catch(() => {})
+
 const readingLine = (now: Reading | null) =>
   now === null
     ? 'No reading yet.'
@@ -207,15 +286,16 @@ const percent = (part: number, whole: number) =>
   whole > 0 ? Math.min(100, Math.max(0, Math.round((part / whole) * 100))) : 0
 
 export const register: Register = (on, options) => {
-  // ponytail: one figure for every project. A worker of a small suite takes a
-  // few hundred MB and one of a large TypeScript suite 3 GB; raise the setting
-  // where runs still fill the memory, or measure the workers when it matters.
+  // What a test worker is taken to need in a folder where no test run has
+  // been measured yet.
   const workerMb = typeof options.workerMb === 'number' ? options.workerMb : 2000
-  // The test guard's limit. Null while the guard is off, as it is until a
+  // The memory guard's limit. Null while the guard is off, as it is until a
   // limit is chosen in the panel.
   let limit: number | null = null
   let machine = { totalMb: 0, cores: 0 }
   let freeNowMb: number | null = null
+  // The folder the session works in: a measured test size is kept for it.
+  let folder = ''
 
   // Where the store could not be read, the choice in force stays.
   const take = (kept: number | null | undefined) => {
@@ -224,24 +304,34 @@ export const register: Register = (on, options) => {
     }
   }
 
-  // The workers that fit in the memory left under the limit `at`; one at
-  // least, since under the limit a run may always go with a single worker.
-  const workersThatFit = (at: number) => {
-    if (machine.totalMb <= 0 || freeNowMb === null) {
-      return null
-    }
+  // The MB in use now; null before the first reading.
+  const usedMb = () =>
+    machine.totalMb > 0 && freeNowMb !== null
+      ? machine.totalMb - freeNowMb
+      : null
 
-    const roomMb = (machine.totalMb * at) / 100 - (machine.totalMb - freeNowMb)
-
-    return Math.max(1, Math.floor(roomMb / workerMb))
-  }
   // ponytail: the reading and the peak start over when the mod reloads.
   // Keep the peak in $.state if it has to outlive an update of the mod.
   let last: Reading | null = null
   let isWarned = false
   let hasRunTests = false
+  // Readings in a row over the limit.
+  let over = 0
+  // Said once while memory stays over the limit with nothing to stop.
+  let isExplained = false
+  // How many times the guard has stopped something, and what it says of the
+  // last time: a command that was running then is told why it ended.
+  let stops = 0
+  let stopNote = ''
+  // The test run going now, measured from the readings: memory in use when
+  // it started and the most in use since.
+  // ponytail: everything that grew meanwhile is counted as the run's, and the
+  // last run's size stands for the next, whatever it ran. Measure the
+  // runner's own processes, or keep a size per command, if that misjudges.
+  let run: { startMb: number; peakMb: number; readings: number } | null = null
 
   on('session.start', async ($, e, next) => {
+    folder = e.cwd
     await $.command.register({
       name: 'ram',
       description:
@@ -298,6 +388,13 @@ export const register: Register = (on, options) => {
             void update($, reading, () => now)
             readings += 1
 
+            const used = usedMb()
+
+            if (run !== null && used !== null) {
+              run.readings += 1
+              run.peakMb = Math.max(run.peakMb, used)
+            }
+
             if (readings % DETAILS_EVERY === 0) {
               // Another session may have chosen a new limit.
               void keptLimit($).then(take)
@@ -306,8 +403,9 @@ export const register: Register = (on, options) => {
                 .catch(() => {})
             }
 
-            // With the guard off there is no warning.
+            // With the guard off there is no warning, and nothing is stopped.
             const at = limit
+            const isOver = at !== null && ram !== null && ram >= at
 
             if (at === null || ram === null || ram < at - 5) {
               isWarned = false
@@ -317,6 +415,33 @@ export const register: Register = (on, options) => {
                 `Memory is at ${ram}% (limit ${at}%). Close something heavy before starting more work.`,
                 { timeoutMs: 10_000 },
               )
+            }
+
+            over = isOver ? over + 1 : 0
+
+            if (!isOver) {
+              isExplained = false
+            } else if (over >= STOP_AFTER) {
+              // Over the limit for 15 seconds: the heaviest command this
+              // session started is stopped. Still over 15 seconds later, the
+              // next one is.
+              over = 0
+              void stopHeaviest($).then(found => {
+                if (found !== null) {
+                  stops += 1
+                  stopNote = `ram-monitor stopped a command of this session: memory stayed at or over the ${at}% limit (it was at ${ram}%), and that command was the heaviest work this session had started (${found.name}, ${found.mb} MB). Do not simply run it again. Make it smaller (fewer test files, one worker, a smaller build), or tell the user that it does not fit under their limit.`
+                  $.ui.toast(
+                    `Memory stayed over ${at}%: stopped Claude's heaviest command (${found.name}, ${found.mb} MB).`,
+                    { timeoutMs: 10_000 },
+                  )
+                } else if (!isExplained) {
+                  isExplained = true
+                  $.ui.toast(
+                    `Memory is still over ${at}%, and nothing Claude started in this session is holding it. The panel lists the heaviest programs.`,
+                    { timeoutMs: 10_000 },
+                  )
+                }
+              })
             }
           }
         }
@@ -333,59 +458,110 @@ export const register: Register = (on, options) => {
   })
 
   on('tool.call', { tool: ['Bash', 'PowerShell'] }, async ($, e, next) => {
-    if (!TEST_COMMAND.test(e.command)) {
-      return next(e)
+    const isTest = TEST_COMMAND.test(e.command)
+    const isWatched = isTest || HEAVY_COMMAND.test(e.command)
+    let deny: string | null = null
+    let workers = 1
+
+    // The guard is a convenience, not a lock: if its check fails, the command
+    // runs. The command itself runs outside this, once.
+    try {
+      if (isWatched) {
+        take(await keptLimit($))
+      }
+
+      const at = limit
+
+      // Off: the mod only shows memory, and refuses nothing.
+      if (at !== null && isWatched) {
+        const name = $.plugin.name
+        const ram = last?.ram ?? null
+
+        if (ram !== null && ram >= at) {
+          deny = `${name}: memory is at ${ram}% (limit ${at}%). Do not start ${isTest ? 'a test run' : 'this'} now. Tell the user, or wait until memory drops.`
+        } else if (isTest) {
+          const isCounted = JEST_OR_VITEST.test(e.command)
+          const learned = await keptSize($, folder)
+          const sizeMb = learned ?? workerMb
+          const used = usedMb()
+          const roomMb =
+            used === null
+              ? null
+              : Math.round((machine.totalMb * at) / 100 - used)
+          // The workers that fit in the memory left under the limit. With an
+          // assumed size one always fits; with a measured size, none may.
+          const fit =
+            roomMb === null
+              ? null
+              : Math.max(learned === null ? 1 : 0, Math.floor(roomMb / sizeMb))
+          // A worker limit set by the processors can ask for more memory
+          // than there is: half of 12 is 6 workers, whatever is free.
+          const asked = isCounted ? askedWorkers(e.command, machine.cores) : null
+          workers = asked ?? 1
+
+          if (fit === 0) {
+            deny = `${name}: this test run does not fit in memory now. The last one in this folder took about ${sizeMb} MB a worker, and ${roomMb} MB are left under the ${at}% limit. Tell the user: they can raise the limit in the RAM panel, or close programs.`
+          } else if (isCounted && !WORKER_LIMIT.test(e.command)) {
+            deny = `${name}: this test run has no worker limit. Add --maxWorkers=${fit ?? 2} (or --runInBand) and run it again.`
+          } else if (fit !== null && asked !== null && asked > fit) {
+            deny = `${name}: ${asked} test workers do not fit in memory now (${ram ?? '?'}% used, limit ${at}%, about ${sizeMb} MB a worker). Run it again with --maxWorkers=${fit}${fit === 1 ? ' (or --runInBand)' : ''}.`
+          } else {
+            const running = await countRunningTests($)
+
+            if (running > 0) {
+              deny = `${name}: another test run is already going on this computer (${running} found). Wait for it to finish before starting this one.`
+            }
+          }
+        }
+      }
+    } catch {
+      deny = null
     }
 
-    take(await keptLimit($))
-    const at = limit
-
-    // Off: the mod only shows memory, and refuses nothing.
-    if (at === null) {
-      return next(e)
+    if (deny !== null) {
+      return { deny }
     }
 
-    const name = $.plugin.name
-    const isCounted = JEST_OR_VITEST.test(e.command)
-    const fit = workersThatFit(at)
+    const isGuarded = isTest && limit !== null
+    const used = usedMb()
+    const mine =
+      isGuarded && used !== null
+        ? { startMb: used, peakMb: used, readings: 0 }
+        : null
 
-    if (isCounted && !WORKER_LIMIT.test(e.command)) {
-      return {
-        deny: `${name}: this test run has no worker limit. Add --maxWorkers=${fit ?? 2} (or --runInBand) and run it again.`,
+    if (isGuarded) {
+      hasRunTests = true
+    }
+
+    if (mine !== null) {
+      run = mine
+    }
+
+    const before = stops
+    const out = await next(e)
+
+    if (mine !== null) {
+      if (run === mine) {
+        run = null
+      }
+
+      // A run of 15 seconds or more says what a worker takes here.
+      if (mine.readings >= STOP_AFTER) {
+        void keepSize(
+          $,
+          folder,
+          Math.max(100, Math.round((mine.peakMb - mine.startMb) / workers)),
+        )
       }
     }
 
-    const ram = last?.ram ?? null
-
-    if (ram !== null && ram >= at) {
-      return {
-        deny: `${name}: memory is at ${ram}% (limit ${at}%). Do not start a test run now. Tell the user, or wait until memory drops.`,
-      }
+    // Stopped by the guard while it ran: Claude is told why it ended.
+    if (stops === before || out.deny !== undefined) {
+      return out
     }
 
-    // A worker limit set by the processors can ask for more memory than
-    // there is: half of 12 is 6 workers, whatever is free.
-    const asked = isCounted ? askedWorkers(e.command, machine.cores) : null
-
-    if (fit !== null && asked !== null && asked > fit) {
-      return {
-        deny: `${name}: ${asked} test workers do not fit in memory now (${ram ?? '?'}% used, limit ${at}%, about ${workerMb} MB a worker). Run it again with --maxWorkers=${fit}${fit === 1 ? ' (or --runInBand)' : ''}.`,
-      }
-    }
-
-    const running = await countRunningTests($)
-
-    if (running > 0) {
-      return {
-        deny: `${name}: another test run is already going on this computer (${running} found). Wait for it to finish before starting this one.`,
-      }
-    }
-
-    hasRunTests = true
-
-    return next(e)
-    // The guard is a convenience, not a lock: if it fails, the command runs.
-  }).catch(($, e, next) => next(e))
+    return { ...out, context: [...(out.context ?? []), stopNote] }
+  })
 
   // After a turn that ran tests, say so if a test runner is still alive.
   on('turn.complete', ($, e, next) => {
@@ -442,7 +618,7 @@ export const register: Register = (on, options) => {
     const shown = limit
     // Memory and the programs turn red at the guard's limit; with the guard
     // off, at 90% as CPU and disk do.
-    const redAt = shown ?? 90
+    const redFrom = shown ?? 90
     const now = await read($, reading)
     const found = await read($, details)
     const cells = Math.max(16, e.props.bodyColumns)
@@ -517,7 +693,7 @@ export const register: Register = (on, options) => {
                 : `peak ${now.peak ?? '?'}% · limit ${shown}%`,
               now.ram === null ? '?' : `${now.ram}%`,
               now.ram ?? 0,
-              redAt,
+              redFrom,
             )}
             {meter('CPU', '', `${now.cpu}%`, now.cpu, 90)}
           </Box>
@@ -550,13 +726,13 @@ export const register: Register = (on, options) => {
                 '',
                 `${program.mb} MB`,
                 percent(program.mb, found.totalMb),
-                redAt,
+                redFrom,
               ),
             )}
           </Box>
         )}
         <Box flexDirection="column" gap={1}>
-          <Text weight="semibold">Test guard</Text>
+          <Text weight="semibold">Memory guard</Text>
           <Box flexDirection="row" flexWrap="wrap" gap={1}>
             {LIMITS.map(value => (
               <Button
@@ -573,8 +749,8 @@ export const register: Register = (on, options) => {
           </Box>
           <Text dimColor size="caption">
             {shown === null
-              ? 'Off: ram-monitor only shows memory. Nothing is refused.'
-              : `On at ${shown}%: Claude's test runs that would fill the memory are refused.`}
+              ? 'Off: ram-monitor only shows memory. Nothing is refused or stopped.'
+              : `On at ${shown}%: over that, Claude's heavy commands are refused, and its heaviest one is stopped after 15 seconds.`}
           </Text>
         </Box>
       </Box>

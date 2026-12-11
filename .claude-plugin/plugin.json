@@ -1,15 +1,15 @@
 {
   "name": "ram-monitor",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "license": "MIT",
-  "description": "Shows memory use under the prompt and a panel with memory, CPU, disk and the heaviest programs. An optional test guard, off until you choose a limit in the panel, warns when memory is high and stops Claude's test runs that would overload the computer.",
+  "description": "Shows memory use under the prompt and a panel with memory, CPU, disk and the heaviest programs. An optional memory guard, off until you choose a limit in the panel, refuses Claude's heavy commands while memory is over the limit and stops its heaviest one if memory stays there.",
   "author": { "name": "Mohammad Adnan" },
   "types": "./types/index.d.ts",
   "userConfig": {
     "workerMb": {
       "type": "number",
       "title": "Memory per test worker (MB)",
-      "description": "What one Jest or Vitest worker is expected to take. While the test guard is on, a run that asks for more workers than fit under its limit is refused, with the number that fits.",
+      "description": "What one Jest or Vitest worker is taken to need in a folder where no test run has been measured yet. After a run, the measured size is used for that folder.",
       "default": 2000
     }
   }
