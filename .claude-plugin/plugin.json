@@ -1,6 +1,6 @@
 {
   "name": "ram-monitor",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "license": "MIT",
   "description": "Shows memory use under the prompt and a panel with memory, CPU, disk and the heaviest programs. An optional memory guard, off until you choose a limit in the panel, refuses Claude's heavy commands while memory is over the limit and stops its heaviest one if memory stays there.",
   "author": { "name": "Mohammad Adnan" },
