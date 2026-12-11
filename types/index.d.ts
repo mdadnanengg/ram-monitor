@@ -16,6 +16,10 @@ export type Details = {
 
 declare module 'claude-code' {
   interface PluginState {
-    'ram-monitor': { reading: Reading | null; details: Details | null }
+    'ram-monitor': {
+      reading: Reading | null
+      details: Details | null
+      limit: number | null
+    }
   }
 }
