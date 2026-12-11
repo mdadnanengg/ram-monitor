@@ -47,8 +47,6 @@ Answer `y` to add the marketplace, then choose a scope.
 
 In the desktop app, where `/plugin` does not run: click + next to the prompt box, then Plugins, Add marketplace with `mdadnanengg/ram-monitor`, then Add plugin.
 
-This repository is private. It installs only for people who can read it on GitHub and whose computer already holds a git credential for github.com (an SSH key, or `gh auth login` then `gh auth setup-git`).
-
 To try it for one session without installing it, run `claude --plugin-dir path/to/ram-monitor`.
 
 ## Settings
