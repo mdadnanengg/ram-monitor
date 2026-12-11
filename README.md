@@ -82,7 +82,7 @@ The guard's limit is not a setting. It is chosen in the panel.
 
 - Windows only. It reads the counters with `typeperf` and PowerShell, by their English names. On another system it shows nothing.
 - `npm test` and similar scripts are not checked for a worker limit, because the mod cannot see what the script runs. The memory check and the other-run check still apply to them.
-- Only Node test runners count as "another run". A Python test run is not seen.
+- Node's test runners and pytest count as "another run". A run of another kind, such as `go test`, is not seen.
 - The guard is a convenience, not a lock. If its own check fails, the command runs.
 - Each open session starts its own small `typeperf` process (about 10 MB).
 - The session peak starts over when the mod is updated or reloaded.
