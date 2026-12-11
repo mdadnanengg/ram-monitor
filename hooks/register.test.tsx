@@ -34,7 +34,7 @@ const DETAILS: Details = {
   totalMb: 16000,
 }
 
-// Stands for the computer: 16000 MB in all, `freeMb` of it free, `running`
+// Stands for the computer: 16000 MB in all and 12 processors, `freeMb` free, `running`
 // test runs already going (a test may change it later), and `rows` readings
 // from typeperf before it falls silent.
 const computer = (on: On, { freeMb = 12000, running = 0, rows = 1 } = {}) => {
@@ -42,6 +42,15 @@ const computer = (on: On, { freeMb = 12000, running = 0, rows = 1 } = {}) => {
     toasts: [] as string[],
     running,
     detailReads: 0,
+    // What the mod's store holds: the guard's limit as chosen in the panel.
+    // A test of the off state clears it.
+    kept: 85 as unknown,
+    // Where a test sets it, what the store holds from its second read on:
+    // a choice made while the session runs.
+    keptLater: undefined as unknown,
+    storeReads: 0,
+    // True once the mod has taken every reading there is.
+    isFeedDone: false,
     opened: [] as { id: string; placement?: string }[],
     closed: 0,
     isPanelShown: false,
@@ -76,6 +85,19 @@ const computer = (on: On, { freeMb = 12000, running = 0, rows = 1 } = {}) => {
         ]
       : [],
   }))
+  on('store.get', () => {
+    pc.storeReads += 1
+
+    return {
+      value:
+        pc.storeReads > 1 && pc.keptLater !== undefined ? pc.keptLater : pc.kept,
+    }
+  })
+  on('store.set', (_, e) => {
+    pc.kept = e.value
+
+    return { value: undefined }
+  })
   on('ui.toast', (_, e) => {
     pc.toasts.push(e.text)
 
@@ -95,7 +117,7 @@ const computer = (on: On, { freeMb = 12000, running = 0, rows = 1 } = {}) => {
           ? `${pc.running}\r\n`
           : script.includes('ConvertTo-Json')
             ? `${JSON.stringify(PRINTED)}\r\n`
-            : `${16000 * 1_048_576}\r\n`,
+            : `${16000 * 1_048_576}\r\n12\r\n`,
       },
     }
   })
@@ -118,6 +140,7 @@ const computer = (on: On, { freeMb = 12000, running = 0, rows = 1 } = {}) => {
       yield { stream: 'stdout' as const, text }
     }
 
+    pc.isFeedDone = true
     // typeperf keeps running for the session's life.
     await new Promise(() => {})
 
@@ -131,7 +154,10 @@ const computer = (on: On, { freeMb = 12000, running = 0, rows = 1 } = {}) => {
 // typeperf never ends, and a mounted drawing waits on such work.
 const stored = (on: On, reading: Reading | null, details: Details | null) => {
   on('state.get', (_, e) => ({
-    value: { value: e.key === 'reading' ? reading : details, version: 1 },
+    value: {
+      value: e.key === 'reading' ? reading : e.key === 'details' ? details : null,
+      version: 1,
+    },
   }))
   // A write is taken and dropped: the drawing keeps what was stored.
   on('state.set', () => ({ value: { isSet: true, version: 1 } }))
@@ -170,8 +196,16 @@ test('a Jest run with no worker limit is refused; an install is not', async ($, 
 
   for (const tool of ['Bash', 'PowerShell'] as const) {
     const refused = await $.tool.call({ tool, command: 'cd app && npx jest src' })
-    expect(refused.deny).toMatch(/--maxWorkers=50%/)
+    // With no reading yet the guard cannot say how many fit, and names two.
+    expect(refused.deny).toMatch(/Add --maxWorkers=2 /)
   }
+
+  // A runner's name inside a search pattern is not a test run.
+  const search = await $.tool.call({
+    tool: 'PowerShell',
+    command: "Get-Process | Where-Object { $_.Name -match 'node|jest-worker' }",
+  })
+  expect(search.deny).toBeUndefined()
 
   const install = await $.tool.call({ tool: 'Bash', command: 'npm install -D vitest' })
   expect(install.deny).toBeUndefined()
@@ -202,11 +236,27 @@ test('high memory warns and refuses a test run', async ($, on) => {
   expect(refused.deny).toMatch(/memory is at 94%/)
 })
 
-test('the guard can be turned off', { options: { testGuard: false } }, async ($, on) => {
-  computer(on, { running: 2 })
+test('until a limit is chosen the mod only shows: no warning, and nothing is refused', async ($, on) => {
+  const pc = computer(on, { freeMb: 960, running: 2 })
 
-  const ran = await $.tool.call({ tool: 'Bash', command: 'npx jest' })
-  expect(ran.deny).toBeUndefined()
+  pc.kept = undefined
+  await $.session.start(START)
+
+  let ran = await $.command.run(RAM)
+
+  for (let i = 0; i < 100 && !/RAM 94%/.test(ran.text ?? ''); i++) {
+    ran = await $.command.run(RAM)
+  }
+
+  // Memory is at 94%, two test runs are going and this one has no worker limit.
+  const call = await $.tool.call({ tool: 'Bash', command: 'npx jest' })
+  expect(call.deny).toBeUndefined()
+
+  // Off, pressed after a limit was on, is kept as 0 and means the same.
+  pc.kept = 0
+  const again = await $.tool.call({ tool: 'Bash', command: 'npx jest' })
+  expect(again.deny).toBeUndefined()
+  expect(pc.toasts).toEqual([])
 })
 
 test('a test runner still alive after the turn is reported, once', async ($, on) => {
@@ -297,6 +347,11 @@ test('the panel draws the meters, Docker and the programs on every surface', asy
   computer(on)
   stored(on, { ram: 88, cpu: 14, peak: 90 }, DETAILS)
 
+  // The guard is on at 85% for this drawing: pressed, as its user would.
+  const first = await $.ui.mount({ ...CARD, surface: 'desktop' })
+  await first.press({ key: 'limit-85' })
+  await first.unmount()
+
   for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     const ui = await $.ui.mount({ ...CARD, surface })
     const texts = (await ui.findAll({ type: 'Text' })).map(one => one.text)
@@ -318,6 +373,8 @@ test('the panel draws the meters, Docker and the programs on every surface', asy
       '2100 MB',
       'node',
       '900 MB',
+      'Test guard',
+      "On at 85%: Claude's test runs that would fill the memory are refused.",
     ])
 
     const drawings = await ui.findAll({ type: 'Svg' })
@@ -350,7 +407,18 @@ test('the panel draws the meters, Docker and the programs on every surface', asy
       ])
     }
 
-    expect(await ui.findAll({ type: 'Button' })).toEqual([])
+    // The limit in force is the marked one.
+    expect(
+      (await ui.findAll({ type: 'Button' })).map(
+        one => `${one.text} ${(one.props as { variant?: string }).variant}`,
+      ),
+    ).toEqual([
+      'Off secondary',
+      '70% secondary',
+      '80% secondary',
+      '85% primary',
+      '90% secondary',
+    ])
     await ui.unmount()
   }
 })
@@ -362,7 +430,13 @@ test('before anything is read the panel says so', async ($, on) => {
   const ui = await $.ui.mount({ ...CARD, surface: 'desktop' })
   const texts = (await ui.findAll({ type: 'Text' })).map(one => one.text)
 
-  expect(texts).toEqual(['No reading yet.', 'Reading disk and programs…'])
+  // The guard can be chosen before anything is read, and says what it is.
+  expect(texts).toEqual([
+    'No reading yet.',
+    'Reading disk and programs…',
+    'Test guard',
+    'Off: ram-monitor only shows memory. Nothing is refused.',
+  ])
   await ui.unmount()
 })
 
@@ -407,4 +481,122 @@ test('a program is listed under the name Windows gives it', async ($, on) => {
     'Windows services',
     'node',
   ])
+})
+
+test('a run that asks for more workers than fit in memory is refused, with the number that fits', async ($, on) => {
+  computer(on)
+
+  await $.session.start(START)
+
+  // The first reading arrives a moment after the session starts.
+  let ran = await $.command.run(RAM)
+
+  for (let i = 0; i < 100 && !/RAM 25%/.test(ran.text ?? ''); i++) {
+    ran = await $.command.run(RAM)
+  }
+
+  // 4000 of 16000 MB are used. Under the 85% limit (13600 MB) that leaves
+  // 9600 MB: four workers of 2000 MB. Half of 12 processors is six.
+  const half = await $.tool.call({ tool: 'Bash', command: 'npx jest --maxWorkers=50% src' })
+  expect(half.deny).toMatch(/6 test workers do not fit.*--maxWorkers=4\./)
+
+  const bare = await $.tool.call({ tool: 'Bash', command: 'npx vitest run' })
+  expect(bare.deny).toMatch(/Add --maxWorkers=4 /)
+
+  const four = await $.tool.call({ tool: 'Bash', command: 'npx jest --maxWorkers=4 src' })
+  expect(four.deny).toBeUndefined()
+})
+
+test('with little memory left one worker still fits', async ($, on) => {
+  computer(on, { freeMb: 3000 })
+
+  await $.session.start(START)
+
+  let ran = await $.command.run(RAM)
+
+  for (let i = 0; i < 100 && !/RAM 81%/.test(ran.text ?? ''); i++) {
+    ran = await $.command.run(RAM)
+  }
+
+  // 13000 MB used, 600 MB under the limit: less than one worker, so one.
+  const two = await $.tool.call({ tool: 'Bash', command: 'npx jest --maxWorkers=2' })
+  expect(two.deny).toMatch(/2 test workers do not fit.*--maxWorkers=1 \(or --runInBand\)\./)
+
+  const one = await $.tool.call({ tool: 'Bash', command: 'npx jest --runInBand' })
+  expect(one.deny).toBeUndefined()
+})
+
+test('the panel turns the guard on at the limit pressed, and off again', async ($, on) => {
+  const pc = computer(on)
+  stored(on, { ram: 88, cpu: 14, peak: 90 }, null)
+  pc.kept = undefined
+
+  // What the panel says of the guard: the memory row's note, the marked
+  // button and the line under the buttons.
+  const drawn = async () => {
+    const ui = await $.ui.mount({ ...CARD, surface: 'desktop' })
+    const texts = (await ui.findAll({ type: 'Text' })).map(one => one.text)
+    const marked = (await ui.findAll({ type: 'Button' })).find(
+      one => (one.props as { variant?: string }).variant === 'primary',
+    )?.text
+
+    return { ui, said: [texts[1], marked, texts[texts.length - 1]] }
+  }
+
+  const off = await drawn()
+  expect(off.said).toEqual(['peak 90%', 'Off', 'Off: ram-monitor only shows memory. Nothing is refused.'])
+  await off.ui.press({ key: 'limit-70' })
+  expect(pc.kept).toBe(70)
+  await off.ui.unmount()
+
+  const at70 = await drawn()
+  expect(at70.said).toEqual([
+    'peak 90% · limit 70%',
+    '70%',
+    "On at 70%: Claude's test runs that would fill the memory are refused.",
+  ])
+  await at70.ui.press({ key: 'limit-off' })
+  expect(pc.kept).toBe(0)
+  await at70.ui.unmount()
+
+  const back = await drawn()
+  expect(back.said[1]).toBe('Off')
+  await back.ui.unmount()
+})
+
+test('the limit chosen is the one the warning and the guard use', async ($, on) => {
+  const pc = computer(on, { freeMb: 4000 })
+
+  // 75% is used: over a limit of 70%.
+  pc.kept = 70
+  await $.session.start(START)
+  await until(() => pc.toasts.length >= 1)
+
+  expect(pc.toasts[0]).toMatch(/Memory is at 75% \(limit 70%\)/)
+
+  const refused = await $.tool.call({ tool: 'Bash', command: 'npm test' })
+  expect(refused.deny).toMatch(/memory is at 75% \(limit 70%\)/)
+})
+
+test('a limit chosen while the session runs turns the warning on, once', async ($, on) => {
+  // Memory is at 94% through 13 readings. The guard is off at the start; the
+  // store holds 85% when it is read again, at the sixth reading.
+  const pc = computer(on, { freeMb: 960, rows: 13 })
+
+  pc.kept = undefined
+  pc.keptLater = 85
+  await $.session.start(START)
+
+  // Thirteen readings take longer than one wait allows.
+  for (let i = 0; i < 20 && !pc.isFeedDone; i++) {
+    await until(() => pc.isFeedDone)
+  }
+
+  // The readings came at once, not 5 seconds apart: let the last of them be
+  // stored before the session ends.
+  await until(() => false)
+
+  expect(pc.isFeedDone).toBe(true)
+  expect(pc.toasts.length).toBe(1)
+  expect(pc.toasts[0]).toMatch(/Memory is at 94% \(limit 85%\)/)
 })
