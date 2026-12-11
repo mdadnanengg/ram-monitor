@@ -2,6 +2,8 @@
 
 A Claude Code mod that shows memory use under the prompt and opens a panel with memory, CPU, disk and the heaviest programs. An optional memory guard keeps Claude's own work under a limit you choose: it refuses heavy commands while memory is over the limit, and stops the heaviest one if memory stays there. Windows only.
 
+https://github.com/user-attachments/assets/21c585de-0c35-4b45-ab70-e22c22703ed7
+
 ![The RAM monitor panel: bars for memory, CPU and disk, the five heaviest programs, then the memory guard, on at 70%](docs/panel.png)
 
 ## What it does
