@@ -48,7 +48,7 @@ The guard is off after an install. Until you turn it on, the mod only shows memo
   - Another Jest, Vitest, Mocha or Playwright run is already going on the computer, from any session or terminal.
 
   A refusal for workers names the number that fits, for example `--maxWorkers=2`, so Claude can run the command again with it.
-- **Stopping.** If memory stays at or over the limit for 15 seconds, the mod stops the heaviest command the session started, with everything that command started, and tells you and Claude what it stopped and why. If memory is still over the limit 15 seconds later, it stops the next one. A command holding less than 500 MB is left alone. The stopped command's results are lost.
+- **Stopping.** If memory stays at or over the limit for 15 seconds, the mod stops the heaviest command the session started, with everything that command started, and tells you and Claude what it stopped and why. If memory is still over the limit 15 seconds later, it stops the next one. A command holding less than 500 MB is left alone. So is every command when it is other programs that hold memory over the limit: stopping Claude's work then would lose that work and still leave memory over. The stopped command's results are lost.
 - **Learning the real size.** The mod measures how much memory a test run of 15 seconds or more took and keeps that figure for the folder. The next run there is judged by it. Until a folder has been measured, the figure in the settings is used. With a measured size a run can be refused outright because it does not fit; the answer is then a higher limit or fewer open programs.
 - **Leftover notice.** After a turn in which Claude ran a test command, a message says so if a test runner is still running.
 

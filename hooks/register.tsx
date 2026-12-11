@@ -39,7 +39,15 @@ const DETAILS = [
 const STOP_AFTER = 3
 const STOP_FROM_MB = 500
 // Stops the heaviest command this session started, and prints its heaviest
-// program and the MB the command held; prints nothing where there is none.
+// program and the MB the command held; prints nothing where it stops none.
+//
+// It stops one only when the session's commands together hold at least the
+// MB by which memory is over the limit (written in for __NEED_MB__): then
+// they are what holds memory over it, and stopping them brings it back
+// under. Where other programs alone hold memory over the limit, stopping
+// Claude's work would lose that work and still leave memory over.
+// ponytail: a command's MB is what it has reserved, which can be more than it
+// holds in RAM. Compare working sets if a stop ever fails to free enough.
 //
 // The session is the nearest claude.exe above this script. Its commands are
 // the shells it started, each with everything under it; the app itself,
@@ -59,9 +67,9 @@ const STOP = [
   '$session = $byId[$PID]; $n = 0',
   "while ($session -and $session.Name -ne 'claude.exe' -and $n -lt 8) { $session = $byId[[int]$session.ParentProcessId]; $n++ }",
   "if (-not $session -or $session.Name -ne 'claude.exe') { exit }",
-  '$best = $null',
-  "foreach ($root in (Get-Kids $session)) { if ($root.Name -notmatch '^(cmd|bash|sh|powershell|pwsh)\\.exe$') { continue }; $tree = @(Get-Tree $root); if (@($tree | Where-Object { $_.ProcessId -eq $PID }).Count -gt 0) { continue }; $mb = [math]::Round(($tree | Measure-Object PrivatePageCount -Sum).Sum / 1MB); if ($best -eq $null -or $mb -gt $best.mb) { $best = @{ root = $root; tree = $tree; mb = $mb } } }",
-  `if ($best -eq $null -or $best.mb -lt ${STOP_FROM_MB}) { exit }`,
+  '$best = $null; $sum = 0',
+  "foreach ($root in (Get-Kids $session)) { if ($root.Name -notmatch '^(cmd|bash|sh|powershell|pwsh)\\.exe$') { continue }; $tree = @(Get-Tree $root); if (@($tree | Where-Object { $_.ProcessId -eq $PID }).Count -gt 0) { continue }; $mb = [math]::Round(($tree | Measure-Object PrivatePageCount -Sum).Sum / 1MB); $sum += $mb; if ($best -eq $null -or $mb -gt $best.mb) { $best = @{ root = $root; tree = $tree; mb = $mb } } }",
+  `if ($best -eq $null -or $best.mb -lt ${STOP_FROM_MB} -or $sum -lt __NEED_MB__) { exit }`,
   '$top = $best.tree | Sort-Object PrivatePageCount -Descending | Select-Object -First 1',
   // The shell may be one the app keeps for its next command: what it
   // started is stopped, and the shell itself only where it started nothing.
@@ -168,11 +176,13 @@ const countRunningTests = ($: EngineInterface) =>
     .then(ran => Number.parseInt(ran.stdout, 10) || 0)
     .catch(() => 0)
 
-// What was stopped; null where nothing this session started is heavy enough,
-// or the script could not run.
-const stopHeaviest = ($: EngineInterface) =>
+// What was stopped; null where what this session started does not hold the
+// `needMb` by which memory is over the limit, or the script could not run.
+const stopHeaviest = ($: EngineInterface, needMb: number) =>
   $.process
-    .run(powershell(STOP), { timeoutMs: 20_000 })
+    .run(powershell(STOP.replace('__NEED_MB__', String(needMb))), {
+      timeoutMs: 20_000,
+    })
     .then(ran => {
       const found = JSON.parse(ran.stdout) as { name?: unknown; mb?: unknown }
 
@@ -432,10 +442,15 @@ export const register: Register = (on, options) => {
               isExplained = false
             } else if (over >= STOP_AFTER) {
               // Over the limit for 15 seconds: the heaviest command this
-              // session started is stopped. Still over 15 seconds later, the
-              // next one is.
+              // session started is stopped, if the session's commands are
+              // what holds memory over the limit. Still over 15 seconds
+              // later, the next one is.
               over = 0
-              stopping = stopHeaviest($).then(found => {
+              const needMb =
+                at === null || used === null
+                  ? 0
+                  : Math.max(0, Math.round(used - (machine.totalMb * at) / 100))
+              stopping = stopHeaviest($, needMb).then(found => {
                 if (found !== null) {
                   stops += 1
                   stopNote = `ram-monitor stopped a command of this session: memory stayed at or over the ${at}% limit (it was at ${ram}%), and that command was the heaviest work this session had started (${found.name}, ${found.mb} MB). Do not simply run it again. Make it smaller (fewer test files, one worker, a smaller build), or tell the user that it does not fit under their limit.`
