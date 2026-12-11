@@ -68,6 +68,7 @@ const computer = (
     // How often the mod ran its stop script, and what that script answers:
     // the command it stopped, or nothing.
     stops: 0,
+    stopScripts: [] as string[],
     heavy: undefined as { name: string; mb: number } | undefined,
     // Where a test sets them: a command runs until `hold` resolves, and the
     // readings after the first wait for `feedGate`.
@@ -146,6 +147,7 @@ const computer = (
 
     if (isStop) {
       pc.stops += 1
+      pc.stopScripts.push(script)
       await pc.stopGate
     } else if (isRunCheck) {
       pc.runChecks += 1
@@ -730,6 +732,9 @@ test('memory over the limit for three readings stops the heaviest command, and t
 
   // Four readings: stopped at the third, and not again at the fourth.
   expect(pc.stops).toBe(1)
+  // 15040 MB are in use and the limit is 13600 MB. The script is told that
+  // the session's commands must hold those 1440 MB for a stop to help.
+  expect(pc.stopScripts[0]).toMatch(/\$sum -lt 1440\b/)
 
   // As on a real computer: the command ends the moment it is stopped, and
   // the stop script says what it stopped a moment later.
