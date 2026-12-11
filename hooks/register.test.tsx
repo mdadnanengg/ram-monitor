@@ -17,6 +17,7 @@ const PRINTED = {
     { name: 'chrome', label: 'Google Chrome', mb: 2100, count: 24 },
     { name: 'svchost', label: 'Host Process for Windows Services', mb: 1100, count: 88 },
     { name: 'node', label: null, mb: 900, count: 1 },
+    { name: 'vmmemWSL', label: null, mb: 800, count: 1 },
   ],
   isDockerRunning: true,
   diskFreeGb: 120,
@@ -525,12 +526,13 @@ test('a program is listed under the name Windows gives it', async ($, on) => {
   await $.command.run(RAM)
   await until(() => kept.length > 0)
 
-  // Windows' description, the mod's own name for svchost, and the bare name
-  // where Windows has none.
+  // Windows' description, the mod's own names for svchost and the WSL
+  // virtual machine, and the bare name where Windows has none.
   expect(kept[0]?.top.map(program => program.name)).toEqual([
     'Google Chrome',
     'Windows services',
     'node',
+    'Virtual machine (WSL, Docker)',
   ])
 })
 

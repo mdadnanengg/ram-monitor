@@ -16,10 +16,12 @@ const ROW = /^"[^"]*","([\d.]+)","([\d.]+)"$/
 // Two lines: the memory in bytes, then the logical processors.
 const MACHINE =
   '$c = Get-CimInstance Win32_ComputerSystem; $c.TotalPhysicalMemory; $c.NumberOfLogicalProcessors'
-// ponytail: counts node test runners only (Jest, Vitest, Mocha, Playwright).
-// Add python.exe and pytest here when Python test runs matter.
+// The test runs going now: Node's runners (Jest, Vitest, Mocha, Playwright)
+// and pytest, each by its process.
+// ponytail: a runner of another kind (go test, cargo test) is not seen. Add
+// its process here when it matters.
 const RUNNING_TESTS =
-  "@(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'node.exe' -and $_.CommandLine -match 'node_modules[\\\\/](jest|jest-cli|vitest|mocha|@playwright[\\\\/]test)[\\\\/]' }).Count"
+  "@(Get-CimInstance Win32_Process | Where-Object { ($_.Name -eq 'node.exe' -and $_.CommandLine -match 'node_modules[\\\\/](jest|jest-cli|vitest|mocha|@playwright[\\\\/]test)[\\\\/]') -or ($_.Name -match '^(python[\\d.]*|py|pytest)\\.exe$' -and $_.CommandLine -match 'pytest') }).Count"
 // A program's memory is what its processes have reserved for themselves
 // (private bytes), not what is in RAM at the moment: when memory runs out,
 // Windows moves a heavy program's pages to disk, and its share in RAM shrinks
@@ -141,6 +143,7 @@ const NAMES: Record<string, string> = {
   svchost: 'Windows services',
   MsMpEng: 'Microsoft Defender',
   vmmem: 'Virtual machine (WSL, Docker)',
+  vmmemWSL: 'Virtual machine (WSL, Docker)',
 }
 const LINE = '━'
 // The bar's blue and red, and a grey track that reads on a dark and a light
